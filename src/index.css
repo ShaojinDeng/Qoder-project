@@ -1,0 +1,274 @@
+@import "tailwindcss";
+
+/*
+ * 设计令牌（Design Tokens）
+ * 内部运营工具定位：安静、信息密度高、可扫读。
+ * 颜色只在这里定义，组件中禁止出现裸十六进制色值。
+ */
+@theme {
+  /* 中性色：Untitled UI 冷灰阶，与官网正文灰阶同源 */
+  --color-surface: #ffffff;
+  --color-surface-muted: #f9fafb;
+  --color-surface-sunken: #f2f4f7;
+  --color-border: #e4e7ec;
+  --color-border-strong: #d0d5dd;
+  --color-text: #101828;
+  --color-text-muted: #475467;
+  --color-text-subtle: #667085;
+
+  /* 品牌品红：取自官网 logo 与品牌图形（#E51446 / #DC2450），仅用于品牌标识与强调 */
+  --color-brand-50: #fff1f5;
+  --color-brand-100: #ffe0e9;
+  --color-brand-300: #f58aa8;
+  --color-brand-500: #e51446;
+  --color-brand-600: #cc103d;
+  --color-brand-700: #ab0d33;
+
+  /* 交互天蓝：取自官网按钮与链接色（#3AB5E6 / #31A1CE），用于操作、焦点与选中态 */
+  --color-action-50: #eff9fe;
+  --color-action-100: #d9f1fc;
+  --color-action-200: #aee4f8;
+  --color-action-300: #7fd3f2;
+  --color-action-500: #3ab5e6;
+  --color-action-600: #31a1ce;
+  --color-action-700: #2783ab;
+
+  /* 深海军蓝：取自官网深色底（#000846），用于顶部品牌栏 */
+  --color-navy-800: #0a1260;
+  --color-navy-900: #000846;
+
+  /* 状态色：与官网语义色同源（成功绿 #089754 等） */
+  --color-status-healthy: #089754;
+  --color-status-watch: #b58900;
+  --color-status-risk: #dc6803;
+  --color-status-critical: #d92d20;
+  --color-status-nodata: #98a2b3;
+
+  /* 演示数据水印专用色，禁止挪作他用 */
+  --color-demo-flag: #6941c6;
+
+  --font-sans:
+    "Poppins", "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui,
+    sans-serif;
+  --font-mono:
+    "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+
+  --radius-card: 8px;
+  --radius-control: 5px;
+  /* 官网按钮为胶囊形（border-radius: 10vw / 100vw） */
+  --radius-pill: 999px;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-surface-muted);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    font-feature-settings: "tnum" 1;
+  }
+
+  /* 表格与数值区统一使用等宽数字，避免跳动 */
+  table,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /*
+   * 演示数据标记：唯一合法的 [演示数据] 呈现方式。
+   * 组件通过 <DemoDataTag /> 使用，不得自行拼样式。
+   */
+  .demo-data-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    border: 1px dashed var(--color-demo-flag);
+    border-radius: var(--radius-control);
+    color: var(--color-demo-flag);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  /*
+   * 报告预览的 A4 纸张质感。
+   * 屏幕态：固定纸宽 + 细边框 + 轻投影，让运营能判断导出后的分页位置；
+   * 打印态：纸张本身由 @page 提供，去掉屏幕装饰，避免"打印出白边"。
+   */
+  .report-page {
+    width: 210mm;
+    max-width: 100%;
+    min-height: 297mm;
+    margin: 0 auto;
+    padding: 14mm 12mm;
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    box-shadow:
+      0 1px 2px rgb(31 41 51 / 0.04),
+      0 8px 24px rgb(31 41 51 / 0.06);
+    color: var(--color-text);
+  }
+
+  /* Action Items 的在线编辑框：屏幕态可见，打印态退化为纯文本 */
+  .report-editable {
+    width: 100%;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-control);
+    background-color: var(--color-surface-muted);
+    padding: 4px 6px;
+    color: var(--color-text);
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 1.6;
+    resize: vertical;
+  }
+
+  .report-editable:hover {
+    border-color: var(--color-border-strong);
+    background-color: var(--color-surface);
+  }
+
+  .report-editable:focus {
+    border-color: var(--color-action-500);
+    background-color: var(--color-surface);
+    outline: none;
+    box-shadow: 0 0 0 2px var(--color-action-100);
+  }
+
+  /*
+   * 按钮：胶囊形，与官网 .button 的 pill 形态一致。
+   * 主按钮用交互天蓝，次按钮白底描边、悬停转天蓝，均不在组件里重复拼色。
+   */
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-action-500);
+    color: var(--color-surface);
+    font-weight: 600;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease;
+  }
+
+  .btn-primary:hover {
+    background-color: var(--color-action-600);
+  }
+
+  .btn-primary:disabled {
+    background-color: var(--color-surface-sunken);
+    border-color: var(--color-border);
+    color: var(--color-text-subtle);
+    cursor: not-allowed;
+  }
+
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-pill);
+    background-color: var(--color-surface);
+    color: var(--color-text-muted);
+    font-weight: 600;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease;
+  }
+
+  .btn-secondary:hover {
+    border-color: var(--color-action-500);
+    color: var(--color-action-600);
+  }
+
+  .btn-secondary:disabled {
+    background-color: var(--color-surface-sunken);
+    color: var(--color-text-subtle);
+    cursor: not-allowed;
+  }
+}
+
+/*
+ * 报告打印视图（PDF 导出走浏览器打印）。
+ * 规则：分页避断、去背景色、保留口径附录。
+ */
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 14mm;
+  }
+
+  body {
+    background: #fff;
+    font-size: 11pt;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-page-break {
+    break-before: page;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+  }
+
+  /* 打印时图表容器保持固定高度，避免被压缩 */
+  .print-chart {
+    break-inside: avoid;
+    min-height: 220px;
+  }
+
+  /* 纸张装饰只服务于屏幕预览，打印时交给 @page */
+  .report-page {
+    width: auto;
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  /* 编辑框打印时不得留下输入框边框与背景 */
+  .report-page textarea.report-editable {
+    border: none;
+    background: transparent;
+    padding: 0;
+    resize: none;
+    box-shadow: none;
+  }
+
+  /* 打印分页：表格与卡片内部不被截断 */
+  .report-page table {
+    break-inside: auto;
+  }
+
+  .report-page thead {
+    display: table-header-group;
+  }
+
+  .report-page tr,
+  .report-page li {
+    break-inside: avoid;
+  }
+}

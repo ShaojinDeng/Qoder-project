@@ -1,0 +1,51 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# build output
+dist/
+dist-ssr/
+coverage/
+*.local
+*.tsbuildinfo
+.vite/
+
+# logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 浏览器调试产物（截图 / 控制台日志 / 抓取到的页面快照，体积大且含运行时数据）
+# 例外：官网页面与样式存档是 SPEC.md「视觉规范：Dida 品牌对齐」的设计令牌出处，
+# 入库以便复核色值与圆角来源；其余截图 / 日志 / 快照一律忽略。
+.playwright-cli/*
+!.playwright-cli/dida_zh.html
+!.playwright-cli/dida_shared.css
+playwright-report/
+test-results/
+
+# editor / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# exports (报告产物不入库)
+exports/
+*.pdf
+
+# env
+# 本地环境变量一律不入库：内含公司内网地址与 Bearer Token
+.env
+.env.local
+.env.*.local
+!.env.example

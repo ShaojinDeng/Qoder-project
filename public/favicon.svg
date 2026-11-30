@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 品牌色取自 src/index.css 的 --color-brand-500（官网 logo 品红）；静态资源不参与组件层约束 -->
+  <rect width="32" height="32" rx="7" fill="#e51446" />
+  <path
+    d="M5 17h4.6l2.6-7.2 4 14.4 3-7.2h7.8"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="2.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

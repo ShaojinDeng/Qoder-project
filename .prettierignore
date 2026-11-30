@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+.playwright-cli
+package-lock.json
+pnpm-lock.yaml
+exports
+SPEC.md

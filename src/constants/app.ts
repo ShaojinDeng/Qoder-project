@@ -1,0 +1,48 @@
+/**
+ * 应用级常量。
+ * 这里只放"工程状态/元信息"，不放任何业务数字（业务数字一律来自数据源或 utils 计算）。
+ */
+
+import type { ISODate } from "@/types";
+
+export const APP_NAME = "供应商指标看板与体检工具";
+
+export const APP_VERSION = "0.1.0";
+
+/** 口径注册表版本：口径变更时递增，并写入报告 meta.origin.schemaVersion */
+/** 2026.11.2：不准事件与归属类指标数据源切换为 ss_tool（见 metricDefinitions caveats） */
+/**
+ * 2026.11.3：ss_tool 不准事件源由聚合树（GetRateAccuracyStatisticsAsync）
+ * 切换为平铺明细（GetErrorSession）+ 分层抽样加权；归属口径据实测收紧为
+ * 恒供应商侧（见 metricDefinitions 的 SS_SAMPLING_CAVEAT / SS_ATTRIBUTION_CAVEAT）。
+ */
+export const METRIC_SCHEMA_VERSION = "2026.11.3";
+
+/** 报告模板版本 */
+export const REPORT_TEMPLATE_VERSION = "1.0.0";
+
+/**
+ * 默认查询锚点日（"今天"）。
+ *
+ * 为什么写死：utils/time 的一切窗口计算都要求调用方显式传入 today，
+ * 以保证可复现、可测试。演示阶段用固定锚点，接真实后端后
+ * 由页面层用服务端下发的当前日期替换，组件与 utils 无需改动。
+ */
+export const DEFAULT_QUERY_TODAY: ISODate = "2026-10-31";
+
+/**
+ * 解析当前运行模式下的查询锚点日。
+ *
+ * 真实模式用"运行主机当天"，这样"近 7 天"始终对齐最新的真实数据；
+ * 演示模式仍用固定锚点 DEFAULT_QUERY_TODAY，保证同一份演示数据
+ * 在任何时间点打开都得到同一个窗口与同一组数字（可复现）。
+ *
+ * 时区：按默认统计时区（UTC+8）取当天，避免 UTC 零点前后差一天。
+ */
+export function resolveQueryToday(isDemo: boolean): ISODate {
+  if (isDemo) return DEFAULT_QUERY_TODAY;
+
+  // 转成东八区的本地日期字符串（UTC+8，与业务归属日口径一致）
+  const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
