@@ -30,6 +30,13 @@ export const IS_DEMO_MODE = readFlag(import.meta.env?.VITE_DEMO_MODE);
 export const SS_MCP_ENDPOINT =
   (import.meta.env?.VITE_MCP_SS_ENDPOINT ?? "").trim() || "/mcp/ss";
 
+/**
+ * sql_query MCP 端点（同源代理前缀，见 .env.example）。
+ * 与 ss_tool 是两个独立网关，各自一条代理与一份 Token。
+ */
+export const SQL_MCP_ENDPOINT =
+  (import.meta.env?.VITE_MCP_SQL_ENDPOINT ?? "").trim() || "/mcp/sql";
+
 /** 懒建的 ss transport：真实模式下所有 ss 源共用同一个会话 */
 let ssTransport: McpTransport | null = null;
 
@@ -43,10 +50,32 @@ export function getSsTransport(): McpTransport {
   return ssTransport;
 }
 
+/** 懒建的 sql transport：与 ss 分开缓存，两者会话互不复用 */
+let sqlTransport: McpTransport | null = null;
+
+/**
+ * 取得（并按需创建）sql_query 的 MCP 传输层。
+ *
+ * 两个选项都是实测得出的硬性要求（见 sqlRateAccuracyAdapter 文件头）：
+ * - `contentMode: "text"`：网关把结果渲染成 Markdown 表格，不是 JSON；
+ * - `skipInitializedNotification: true`：网关对 `notifications/initialized` 回 404。
+ */
+export function getSqlMcpTransport(): McpTransport {
+  if (!sqlTransport) {
+    sqlTransport = createStreamableHttpMcpTransport({
+      endpoint: SQL_MCP_ENDPOINT,
+      contentMode: "text",
+      skipInitializedNotification: true,
+    });
+  }
+  return sqlTransport;
+}
+
 /**
  * 构造默认注册表选项。
  *
- * 真实模式：接入 ss_tool 明细源（GetErrorSession），`mockFallback: false`，
+ * 真实模式：接入 ss_tool 明细源（GetErrorSession，不准事件原因与归属）
+ * 与 sql_query 准确率模板（请求分母与分时段趋势），`mockFallback: false`，
  * 这样任何源失败都显式降级/报错，而不会静默换成演示数据。
  * 演示模式：只注册 mock_local，看板整体带 `[演示数据]` 标记。
  */
@@ -61,6 +90,10 @@ export function createDefaultRegistryOptions(): RegistryOptions {
     ssErrorSession: {
       endpoint: SS_MCP_ENDPOINT,
       transport: getSsTransport(),
+    },
+    sqlRateAccuracy: {
+      endpoint: SQL_MCP_ENDPOINT,
+      transport: getSqlMcpTransport(),
     },
   };
 }

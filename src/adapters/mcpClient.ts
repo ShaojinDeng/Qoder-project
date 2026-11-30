@@ -54,6 +54,22 @@ export interface StreamableHttpMcpOptions {
   headers?: Record<string, string>;
   /** 自定义 fetch（测试注入用） */
   fetchImpl?: typeof fetch;
+  /**
+   * `content[0].text` 的解析模式，缺省 `json`。
+   *
+   * - `json`：按业务 JSON 二次解析（ss_tool 的行为）；
+   * - `text`：原样返回 `{ text }`，不做 JSON 解析。
+   *   sql_query 网关把结果渲染成 **Markdown 表格**文本，强行 JSON.parse 会抛
+   *   「返回内容不是合法 JSON」，因此该源必须用 text 模式，由适配层自行解析表格。
+   */
+  contentMode?: "json" | "text";
+  /**
+   * 跳过握手第二步 `notifications/initialized`，缺省 false（发送）。
+   *
+   * sql_query 网关对该通知返回 **404**，而实测跳过后 `initialize → tools/call`
+   * 依然可用。为避免把网关的 404 误判成鉴权失败，该源显式跳过。
+   */
+  skipInitializedNotification?: boolean;
 }
 
 /** 浏览器侧默认同源代理前缀，与 vite.config.ts 的 SS_PROXY_PREFIX 保持一致 */
@@ -116,6 +132,9 @@ export function createStreamableHttpMcpTransport(
     options.endpoint || readEnvSsEndpoint() || DEFAULT_SS_MCP_ENDPOINT;
   const doFetch = options.fetchImpl ?? fetch;
   const extraHeaders = options.headers ?? {};
+  const contentMode = options.contentMode ?? "json";
+  const skipInitializedNotification =
+    options.skipInitializedNotification ?? false;
 
   let sessionId: string | null = null;
   let requestId = 0;
@@ -175,6 +194,9 @@ export function createStreamableHttpMcpTransport(
         `${init.response.status} ${init.response.statusText || "MCP initialize 失败"}`,
       );
     }
+
+    // 部分网关（sql_query）未实现该通知并以 404 响应，调用方可显式跳过
+    if (skipInitializedNotification) return;
 
     // notifications/* 不带 id，服务端以 202 确认，无需读响应体
     const notify = await post({
@@ -251,7 +273,12 @@ export function createStreamableHttpMcpTransport(
       );
     }
 
-    // 工具把业务 JSON 以字符串放在 text 里，需要二次解析
+    // 文本模式：原样交给适配层解析（sql_query 返回 Markdown 表格）
+    if (contentMode === "text") {
+      return { text: rawText };
+    }
+
+    // JSON 模式：工具把业务 JSON 以字符串放在 text 里，需要二次解析
     try {
       const parsed: unknown = JSON.parse(rawText);
       if (Array.isArray(parsed)) {

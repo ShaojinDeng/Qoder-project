@@ -310,6 +310,17 @@ function renderPrintBody(
         }）。口径：${escapeHtml(healthScore.definition.formula)}</p>`,
       );
 
+      // 覆盖率提示与预览区同源，导出 PDF 时不能丢，否则会被读成全维度结论
+      if (
+        healthScore.coverage.scoredDomains < healthScore.coverage.totalDomains
+      ) {
+        lines.push(
+          `<p class="notes">维度覆盖率 ${formatPercent(healthScore.coverage.coveredWeight, 0)}${
+            healthScore.coverage.confidence === "low" ? "（低置信）" : ""
+          }：${escapeHtml(healthScore.coverage.note)}</p>`,
+        );
+      }
+
       lines.push('<table class="data avoid-break">');
       lines.push(
         '<thead><tr><th>维度</th><th class="num">得分</th><th class="num">权重</th><th class="num">加权贡献</th><th>等级</th></tr></thead><tbody>',

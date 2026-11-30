@@ -302,6 +302,27 @@ export interface DomainScoreModel {
   definition: MetricDefinition;
 }
 
+/**
+ * 健康度的维度覆盖情况。
+ *
+ * 为什么必须有：数据源是分批接入的，早期只有部分维度存在真实数据。
+ * 综合得分只对**已接入维度**重新归一化权重（见 utils/scoring），
+ * 所以必须同时告诉读者这个分数覆盖了多大范围，
+ * 否则一个只覆盖三成权重的得分会被误读成全面体检结论。
+ */
+export interface HealthScoreCoverage {
+  /** 计入总分的维度数 */
+  scoredDomains: number;
+  /** 全部维度数 */
+  totalDomains: number;
+  /** 计入总分的权重占比（小数，0-1），已对权重重新归一 */
+  coveredWeight: number;
+  /** 置信度：coveredWeight < 0.5 时为 low，UI 与报告须显式提示 */
+  confidence: "low" | "normal";
+  /** 一句话说明，看板与报告直接渲染，不得另编文案 */
+  note: string;
+}
+
 /** 总体健康度模型 */
 export interface HealthScoreModel {
   /** 综合得分 0-100 */
@@ -314,6 +335,12 @@ export interface HealthScoreModel {
   definition: MetricDefinition;
   /** 主要扣分项（按贡献排序），用于报告结论 */
   topIssues: { metricId: MetricId; label: string; impact: number }[];
+  /**
+   * 维度覆盖情况。
+   * 部分维度未接入数据时，总分是"已接入维度的有效加权得分"，
+   * 必须与 coverage 一并呈现，不得让读者以为是全维度体检结果。
+   */
+  coverage: HealthScoreCoverage;
   window: TimeWindow;
   origin: DataOrigin;
 }

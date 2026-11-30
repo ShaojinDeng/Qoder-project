@@ -1,6 +1,7 @@
 import type {
   DataOrigin,
   DomainScoreModel,
+  HealthScoreCoverage,
   HealthLevel,
   HealthScoreModel,
   MetricDomain,
@@ -16,7 +17,7 @@ import {
   getMetricIdsByDomain,
   isScoredMetric,
 } from "@/adapters";
-import { meanOfNullable, normalizeToScore, round, sum } from "./math";
+import { meanOfNullable, normalizeToScore, ratio, round, sum } from "./math";
 
 /**
  * 健康度打分（确定性）。
@@ -24,7 +25,8 @@ import { meanOfNullable, normalizeToScore, round, sum } from "./math";
  * 规则（口径见 DERIVED_DEFINITIONS.healthScore）：
  * 1. 指标归一化：把指标值按阈值映射到 0-100 分；
  * 2. 维度得分 = 该域内有数据指标得分的算术平均（无数据指标不计入分母）；
- * 3. 综合得分 = Σ(维度得分 × 维度权重)，仅对"有数据"的维度重新归一化权重；
+ * 3. 综合得分 = Σ(维度得分 × 维度权重)，仅对"有数据"的维度重新归一化权重，
+ *    并附 coverage 说明这个分数覆盖了多大范围（数据源分批接入期间必须显式告知）；
  * 4. 不使用任何 AI/启发式：同样的输入永远得到同样的分数与等级。
  */
 
@@ -50,6 +52,9 @@ export const ALL_DOMAINS: MetricDomain[] = [
   "service",
   "risk",
 ];
+
+/** 覆盖权重低于该阈值时判为低置信，UI 与报告必须显式提示 */
+export const LOW_CONFIDENCE_COVERED_WEIGHT = 0.5;
 
 /** 综合得分 → 健康度等级 */
 export function scoreToLevel(score: NullableNumber): HealthLevel {
@@ -157,6 +162,8 @@ export function computeHealthScore(
 
   const level = scored.length === 0 ? "no_data" : scoreToLevel(totalScore);
 
+  const coverage = buildCoverage(dimensions, scored);
+
   // 主要扣分项：按 (100 - 指标得分) × 域权重 排序
   const topIssues = dimensions
     .flatMap((dimension) =>
@@ -184,8 +191,48 @@ export function computeHealthScore(
     dimensions,
     definition: getDerivedDefinition("healthScore"),
     topIssues,
+    coverage,
     window,
     origin,
+  };
+}
+
+/**
+ * 维度覆盖情况：总分只反映已接入数据的那部分维度。
+ *
+ * 为什么必须与总分同时给出：数据源是分批接入的。只有单一维度有数时，
+ * 一个"仅按该维度归一化"的分数很容易被读成全面体检结论；
+ * 反过来，若因为其余维度缺数就把总分压成 0，又会让用户误判供应商极差。
+ * 所以这里既不改分数，也不藏缺口，而是把覆盖范围显式量化 + 一句话说明。
+ */
+export function buildCoverage(
+  dimensions: DomainScoreModel[],
+  scored: DomainScoreModel[],
+): HealthScoreCoverage {
+  const allWeight = sum(dimensions.map((d) => d.weight));
+  const coveredWeight = ratio(sum(scored.map((d) => d.weight)), allWeight);
+
+  const missing = dimensions
+    .filter((d) => d.status === "no_data")
+    .map((d) => d.label);
+
+  const percent =
+    coveredWeight === null ? 0 : round(coveredWeight * 100, 1);
+
+  const note =
+    scored.length === 0
+      ? `综合得分无可计分维度（${ALL_DOMAINS.length} 个维度均无数据），当前分数不具备结论意义`
+      : missing.length === 0
+        ? `综合得分覆盖全部 ${dimensions.length} 个维度（权重占比 100%）`
+        : `综合得分仅基于已接入数据的 ${scored.length}/${dimensions.length} 个维度加权归一（权重占比 ${percent}%），未覆盖维度：${missing.join("、")}；这些维度不计入扣分，得分不代表全维度体检结论`;
+
+  return {
+    scoredDomains: scored.length,
+    totalDomains: dimensions.length,
+    coveredWeight: round(coveredWeight ?? 0, 4),
+    confidence:
+      (coveredWeight ?? 0) < LOW_CONFIDENCE_COVERED_WEIGHT ? "low" : "normal",
+    note,
   };
 }
 

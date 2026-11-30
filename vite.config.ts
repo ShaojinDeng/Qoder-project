@@ -4,10 +4,46 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 /** 浏览器侧访问 ss_tool MCP 的同源前缀（VITE_MCP_SS_ENDPOINT 默认值） */
-const SS_PROXY_PREFIX = "/mcp/ss";
+export const SS_PROXY_PREFIX = "/mcp/ss";
+
+/** 浏览器侧访问 sql_query MCP 的同源前缀（VITE_MCP_SQL_ENDPOINT 默认值） */
+export const SQL_PROXY_PREFIX = "/mcp/sql";
+
+/** 一条 MCP 代理的接线描述：前缀 + 读取上游与 Token 的环境变量名 */
+interface McpProxySpec {
+  /** 同源前缀，浏览器侧只请求该路径 */
+  prefix: string;
+  /** 上游真实地址的环境变量名（不带 VITE_ 前缀，不进前端产物） */
+  upstreamVar: string;
+  /** Bearer Token 的环境变量名，只在 Node 侧读取并注入转发请求头 */
+  tokenVar: string;
+  /** 服务可读名，用于错误提示 */
+  label: string;
+  /** 上游未带 pathname 时的缺省路径 */
+  defaultPath?: string;
+}
+
+/** ss_tool MCP（供应商主档 + 验价不准明细） */
+const SS_PROXY_SPEC: McpProxySpec = {
+  prefix: SS_PROXY_PREFIX,
+  upstreamVar: "MCP_SS_UPSTREAM",
+  tokenVar: "MCP_SS_TOKEN",
+  label: "ss_tool MCP",
+};
 
 /**
- * 开发服务器代理：把同源 `/mcp/ss` 转发到内网 ss_tool MCP，并在**服务端**补
+ * sql_query MCP（SelectDB rateaccuracy，准确率概览与分时段趋势模板）。
+ * 上游本身以 `/mcp` 结尾，与 ss_tool 的 rewrite 规则一致。
+ */
+const SQL_PROXY_SPEC: McpProxySpec = {
+  prefix: SQL_PROXY_PREFIX,
+  upstreamVar: "MCP_SQL_UPSTREAM",
+  tokenVar: "MCP_SQL_TOKEN",
+  label: "sql_query MCP",
+};
+
+/**
+ * 开发服务器代理：把同源 `/mcp/*` 转发到内网 MCP 网关，并在**服务端**补
  * `Authorization` 头。这样 Bearer Token 只存在于 vite 进程的环境变量里，
  * 不会被打进前端产物，浏览器侧也不需要处理跨域（同源即无 CORS）。
  *
@@ -18,9 +54,12 @@ const SS_PROXY_PREFIX = "/mcp/ss";
  * 避免把公司内网域名或密钥提交进版本库。未配置时返回明确的 503 说明，
  * 而不是把请求发往一个编造的地址。
  */
-function buildSsProxy(env: Record<string, string>): ProxyOptions {
-  const target = (env.MCP_SS_UPSTREAM ?? "").trim();
-  const token = env.MCP_SS_TOKEN;
+function buildMcpProxy(
+  env: Record<string, string>,
+  spec: McpProxySpec,
+): ProxyOptions {
+  const target = (env[spec.upstreamVar] ?? "").trim();
+  const token = env[spec.tokenVar];
 
   if (!target) {
     // 未配置上游：返回一个不发请求的占位代理，错误信息指向 .env.local
@@ -34,8 +73,7 @@ function buildSsProxy(env: Record<string, string>): ProxyOptions {
           if ("end" in res) {
             res.end(
               JSON.stringify({
-                error:
-                  "未配置 MCP_SS_UPSTREAM，请在 .env.local 中填写 ss_tool MCP 上游地址",
+                error: `未配置 ${spec.upstreamVar}，请在 .env.local 中填写 ${spec.label} 上游地址`,
               }),
             );
           }
@@ -48,14 +86,15 @@ function buildSsProxy(env: Record<string, string>): ProxyOptions {
   // 因此 target 只保留 origin，上游真实路径（默认 /mcp）由 rewrite 显式写出，
   // 否则会请求到 /mcp/mcp 而被上游返回 404。
   const upstream = new URL(target);
-  const upstreamPath = upstream.pathname.replace(/\/+$/, "") || "/mcp";
+  const upstreamPath =
+    upstream.pathname.replace(/\/+$/, "") || spec.defaultPath || "/mcp";
 
   return {
     target: upstream.origin,
     changeOrigin: true,
     secure: false,
     rewrite: (requestPath: string) =>
-      upstreamPath + requestPath.slice(SS_PROXY_PREFIX.length),
+      upstreamPath + requestPath.slice(spec.prefix.length),
     configure: (proxy) => {
       proxy.on("proxyReq", (proxyReq) => {
         if (token) proxyReq.setHeader("authorization", `Bearer ${token}`);
@@ -69,7 +108,7 @@ function buildSsProxy(env: Record<string, string>): ProxyOptions {
           res.writeHead(502, { "content-type": "application/json" });
         }
         if ("end" in res) {
-          res.end(JSON.stringify({ error: "ss_tool MCP 代理转发失败" }));
+          res.end(JSON.stringify({ error: `${spec.label} 代理转发失败` }));
         }
       });
     },
@@ -95,7 +134,8 @@ export default defineConfig(({ mode }) => {
       host: true,
       open: false,
       proxy: {
-        [SS_PROXY_PREFIX]: buildSsProxy(env),
+        [SS_PROXY_PREFIX]: buildMcpProxy(env, SS_PROXY_SPEC),
+        [SQL_PROXY_PREFIX]: buildMcpProxy(env, SQL_PROXY_SPEC),
       },
     },
     preview: {

@@ -1,12 +1,21 @@
 import type { ReactNode } from "react";
-import type { MetricDefinition, SummaryPoint } from "@/types";
+import type {
+  HealthScoreCoverage,
+  MetricDefinition,
+  SummaryPoint,
+} from "@/types";
 import {
   HEALTH_LABELS,
   NO_DATA_TEXT,
   formatCount,
   formatMetricValue,
+  formatPercent,
 } from "@/utils/format";
-import { SEVERITY_DOT_CLASS, THRESHOLD_LEVELS } from "./reportTokens";
+import {
+  COVERAGE_NOTE_CLASS,
+  SEVERITY_DOT_CLASS,
+  THRESHOLD_LEVELS,
+} from "./reportTokens";
 
 /**
  * 报告预览的共享排版原语。
@@ -36,6 +45,33 @@ export function EmptyNote({ text }: { text: string }) {
   return (
     <p className="rounded-control border border-dashed border-border-strong bg-surface-muted px-2.5 py-2 text-[11px] text-text-subtle">
       {text}
+    </p>
+  );
+}
+
+/**
+ * 维度覆盖率提示：数据源分批接入期间，综合得分只覆盖部分维度。
+ *
+ * 与 utils/scoring.buildCoverage 的 note 同源，组件只负责排版，
+ * 不重算覆盖率，也不判断哪些维度算"缺"。
+ */
+export function CoverageNote({
+  coverage,
+}: {
+  coverage: HealthScoreCoverage;
+}) {
+  // 全维度覆盖时无需提示，避免在稳定态报告里留噪音
+  if (coverage.scoredDomains >= coverage.totalDomains) return null;
+
+  const lowConfidence = coverage.confidence === "low";
+
+  return (
+    <p className={COVERAGE_NOTE_CLASS}>
+      <span className="font-semibold">
+        维度覆盖率 {formatPercent(coverage.coveredWeight, 0)}
+        {lowConfidence ? "（低置信）" : ""}
+      </span>
+      ：{coverage.note}
     </p>
   );
 }

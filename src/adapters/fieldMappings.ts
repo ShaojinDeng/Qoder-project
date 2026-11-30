@@ -290,6 +290,41 @@ export const SS_ERROR_SESSION_FIELD_MAPPINGS: FieldMapping[] = [
 ];
 
 /**
+ * sql_query 真实源（SelectDB rateaccuracy，template_rate_accuracy）的字段映射。
+ *
+ * 源特点（2026-11 实测）：
+ * 1. 网关返回 **Markdown 表格文本**而非 JSON，适配器先经 markdownTable 解析成行对象，
+ *    再写入下列合成字段（`sql*` 前缀，避免与源列名耦合）；
+ * 2. 一行源数据是**聚合计数**（总请求数 / 准确数 / 问题数），不是逐条明细。
+ *    为了让既有的"按权重求和"聚合口径直接复用，适配器把每个时间桶拆成
+ *    两条记录：准确（weight=准确数，accurate=Y）与不准（weight=问题数，accurate=N）。
+ *    于是 Σweight = 总请求数，加权占比 = 准确率%，与源侧 `准确率%` 可交叉校验；
+ * 3. `log_time` 已是 Asia/Shanghai 墙上时间（实测 max(log_time) ≈ NOW()，
+ *    与 UTC_TIMESTAMP() 差 8 小时），适配器补 `+08:00` 偏移后写入 `sqlBucketAt`，
+ *    使归属日不随运行主机时区漂移；
+ * 4. 不写 refNo：本源是聚合桶而非单据，且 detectConflicts 按 `kind:refNo` 折叠，
+ *    给聚合记录编造 refNo 会让不同桶互相吞掉。
+ */
+export const SQL_RATE_ACCURACY_FIELD_MAPPINGS: FieldMapping[] = [
+  {
+    sourceId: "sql_rate_accuracy",
+    kind: "search_request",
+    dateField: "sqlBucketAt",
+    dateFormat: "YYYY-MM-DD HH:mm:ss",
+    // 计数走权重：一条记录代表 weight 次真实事件
+    fields: {},
+    weightField: "sqlEventWeight",
+    dimensions: {
+      sqlAccurate: DIM.accurate,
+      sqlClientId: DIM.clientId,
+    },
+    enumMappings: {
+      sqlAccurate: FLAG_ENUM,
+    },
+  },
+];
+
+/**
  * GetRateAccuracyStatisticsAsync 的 IssueType 入参编码 → 内部链路阶段。
  * 注意：与 GetClientRateAccuracyStatisticsAsync 的 IssueType（0=供应商侧/1=渠道侧）不是同一套编码。
  * 该源的全部不准事件都发生在验价（反查）环节，因此统一归入 price_verify。
@@ -344,6 +379,7 @@ export const ALL_FIELD_MAPPINGS: FieldMapping[] = [
   ...BACKEND_FIELD_MAPPINGS,
   ...SS_FIELD_MAPPINGS,
   ...SS_ERROR_SESSION_FIELD_MAPPINGS,
+  ...SQL_RATE_ACCURACY_FIELD_MAPPINGS,
 ];
 
 /** 查找映射；找不到返回 null，由调用方报 schema_mismatch */

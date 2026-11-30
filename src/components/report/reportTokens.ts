@@ -22,6 +22,13 @@ export const REPORT_TD_NUM = `${REPORT_TD_CLASS} text-right tabular-nums whitesp
 /** 帕累托主因行的统一底色（与 ★ 标记配套） */
 export const REPORT_HIGHLIGHT_ROW_CLASS = "bg-status-risk/5";
 
+/**
+ * 维度覆盖率提示样式。低置信时用预警色描边，稳定态用中性灰，
+ * 与 EmptyNote 同为"说明性"块，不抢正文视觉权重。
+ */
+export const COVERAGE_NOTE_CLASS =
+  "rounded-control border border-border-strong border-l-2 border-l-status-watch bg-surface-muted px-2.5 py-2 text-[11px] leading-relaxed text-text-muted";
+
 /** 严重度到健康度色的映射：只用既有令牌，不另造色值 */
 export const SEVERITY_DOT_CLASS: Record<SummaryPoint["severity"], string> = {
   info: HEALTH_BG_CLASSES.no_data,

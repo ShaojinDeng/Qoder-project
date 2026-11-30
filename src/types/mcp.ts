@@ -24,6 +24,11 @@ export type McpSourceId =
   | "ss_error_session"
   /** 真实源：ss_tool 供应商主档（GetSupplierDocument，主数据查询，不产出指标记录） */
   | "ss_supplier_document"
+  /**
+   * 真实源：sql_query 准确率模板（SelectDB rateaccuracy）。
+   * 提供查价量级分母与准确/不准计数，是准确率绝对值与分时段趋势的权威源。
+   */
+  | "sql_rate_accuracy"
   | "mock_local";
 
 /** MCP 工具描述 */

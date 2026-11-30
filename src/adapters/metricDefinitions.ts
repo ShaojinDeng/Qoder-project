@@ -28,13 +28,32 @@ const BACKEND_DISTRIBUTION = "api:backend/distribution";
 const SS_RATE_ACCURACY = "mcp:ss_tool/GetErrorSession";
 
 /**
+ * sql_query 真实源：SelectDB rateaccuracy 准确率模板。
+ * 2026.11.4 起接入（第二阶段），提供请求分母与准确/不准计数，
+ * 是 `search_request_count` / `search_accuracy_rate` 的权威源。
+ */
+const SQL_RATE_ACCURACY = "mcp:sql_query/template_rate_accuracy";
+
+/**
  * ss_tool 源的通用口径限制说明。
- * 该源只有"不准事件"，没有请求分母与耗时字段：
- * 准确率绝对值需 sql_query 模板（供应商准确率概览）在第二阶段补齐，
- * 相关比率指标在此之前保持 no_data 安全降级（null，不用 0 兜底）。
+ * 该源只有"不准事件"，没有请求分母与耗时字段；
+ * 请求分母自 2026.11.4 起由 sql_query 准确率模板提供（见 SQL_RATE_ACCURACY），
+ * 耗时与下单相关指标仍未接通，保持 no_data 安全降级（null，不用 0 兜底）。
  */
 const SS_SOURCE_CAVEAT =
-  "ss_tool 源仅提供验价不准事件明细，无请求分母；准确率绝对值与转化率需第二阶段接入 sql_query 准确率概览模板补齐，当前该源支撑的指标以事件计数与归属结构为限";
+  "ss_tool 源仅提供验价不准事件明细，无请求分母与耗时字段；请求分母与准确率绝对值由 sql_query 准确率模板提供，本源支撑的指标以不准事件的原因分类与归属结构为限";
+
+/**
+ * sql_query 准确率模板源的口径限制说明（2026-11 实测结论）。
+ *
+ * 三个必须写进口径、否则读者会误读的源特性：
+ * 1. 统计对象是**验价回源样本**（rateaccuracy 表），不是全部前端查价请求；
+ * 2. 网关按 Markdown 表格返回，且在 200 行处**静默截断**，
+ *    故趋势按 ≤7 天分片，并用「Σ分片 == 整窗口汇总」交叉校验，不一致即降级告警；
+ * 3. 准确率% 由准确数 / 总请求数**重新计算**，不采信源侧直给的百分比列。
+ */
+const SQL_RATE_ACCURACY_CAVEAT =
+  "统计对象为验价回源样本（rateaccuracy 明细表），不含未回源的本地缓存命中；源侧按小时聚合，网关在 200 行处静默截断，故趋势按 ≤7 天分片拉取并以整窗口汇总交叉校验，不一致时降级并告警";
 
 /**
  * 分层抽样口径说明（2026.11.3 起适用）。
@@ -85,17 +104,22 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     kind: "percent",
     direction: "higher_is_better",
     unit: "%",
-    formula: "报价准确的查价返回数 / 查价返回总数 × 100%",
-    numerator: "查价返回的价格、可售状态与后续验价/成交结果一致的返回数",
-    denominator: "统计窗口内全部查价返回数（含无房返回）",
-    scope: "按查价请求发起日期归属；同一会话多次查价按次计数；以供应商编码聚合",
+    formula: "准确的验价回源请求数 / 验价回源请求总数 × 100%",
+    numerator:
+      "回源供应商后价格与可售状态被判定为准确的请求数（源侧 accurate 标记）",
+    denominator:
+      "统计窗口内全部验价回源请求数（rateaccuracy 明细表按 SupplierID 聚合）",
+    scope:
+      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；同一次会话多次回源按次计数；以供应商 SupplierID 聚合",
     exclusions: [
       "我方缓存未过期导致的本地命中（未真正回源供应商）",
       "参数非法被前置校验拦截的请求",
     ],
-    source: QWEN_HOTEL_SEARCH,
+    source: SQL_RATE_ACCURACY,
     version: METRIC_SCHEMA_VERSION,
     caveats: [
+      SQL_RATE_ACCURACY_CAVEAT,
+      "准确率由「准确数 / 总请求数」现场重算，不采信源侧直给的百分比列，两者可能存在舍入差",
       "价格波动型不一致（供应商临时调价）与真报价错误在源系统中共用标记，报告需注明",
     ],
     thresholds: { healthy: 98, watch: 95, risk: 90, minSample: 20 },
@@ -120,6 +144,8 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
       "同一 sessionId 可对应多条不同房型/RatePlan 的不准事件，事件数 ≥ 会话数",
     ],
     thresholds: { healthy: 0, watch: 5, risk: 20 },
+    // 量级型诊断指标：事件多少受流量规模影响，不代表供应商质量水平
+    scored: false,
   },
 
   search_request_count: {
@@ -129,12 +155,14 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     kind: "count",
     direction: "higher_is_better",
     unit: "次",
-    formula: "COUNT(发往该供应商的查价请求)",
-    scope: "按请求发起日期归属；同一次用户检索按实际发出的供应商请求数计数",
+    formula: "COUNT(回源该供应商的验价请求)",
+    scope:
+      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；以 rateaccuracy 明细表计数，聚合桶按权重求和",
     exclusions: ["被限流或熔断未真正发出的请求"],
-    source: QWEN_HOTEL_SEARCH,
+    source: SQL_RATE_ACCURACY,
     version: METRIC_SCHEMA_VERSION,
     caveats: [
+      SQL_RATE_ACCURACY_CAVEAT,
       "量级指标：只反映接入规模与流量分配，不代表供应商服务质量好坏，不参与综合健康度打分",
     ],
     scored: false,
@@ -330,6 +358,7 @@ export const DERIVED_DEFINITIONS = {
     version: METRIC_SCHEMA_VERSION,
     caveats: [
       "诊断型指标照常展示并写入报告，但不计入总分",
+      "部分维度未接入数据时，总分只对已接入维度重新归一化权重，并附 coverage（维度覆盖率与置信度）说明；该分数不等于全维度体检结论，低置信时不得单独作为对外评级依据",
       "权重与阈值为内部管理口径，对外复盘时需一并说明",
       "综合得分不可跨口径版本比较",
     ],

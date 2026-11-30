@@ -18,8 +18,10 @@ export {
   createDefaultRegistryOptions,
   createSsSupplierDocumentOptions,
   getSsTransport,
+  getSqlMcpTransport,
   IS_DEMO_MODE,
   SS_MCP_ENDPOINT,
+  SQL_MCP_ENDPOINT,
 } from "./envConfig";
 
 export {
@@ -87,10 +89,32 @@ export {
   SS_MAX_STRATA,
   SS_MAX_CONCURRENCY,
   buildStrataPlans,
+  mapWithConcurrency,
   pickSpreadPages,
   toErrorSessionInput,
   type SsErrorSessionAdapterOptions,
 } from "./ssErrorSessionAdapter";
+
+export {
+  SqlRateAccuracyAdapter,
+  SQL_RATE_ACCURACY_DESCRIPTOR,
+  SQL_RATE_ACCURACY_SOURCE,
+  SQL_TEMPLATE_OVERVIEW,
+  SQL_TEMPLATE_HOURLY,
+  SQL_MAX_SHARD_DAYS,
+  SQL_MAX_CONCURRENCY,
+  buildShardRanges,
+  parseRateAccuracyRows,
+  type SqlRateAccuracyAdapterOptions,
+} from "./sqlRateAccuracyAdapter";
+
+export {
+  parseMarkdownTable,
+  readNumericCell,
+  readDateTimeCell,
+  readDateCell,
+  type MarkdownTable,
+} from "./markdownTable";
 
 export {
   fetchSsSupplierProfile,
@@ -116,6 +140,7 @@ export {
   findFieldMapping,
   SS_FIELD_MAPPINGS,
   SS_ERROR_SESSION_FIELD_MAPPINGS,
+  SQL_RATE_ACCURACY_FIELD_MAPPINGS,
   SS_ISSUE_CODE_MAP,
   SS_ISSUE_TYPE_STAGE_MAP,
 } from "./fieldMappings";

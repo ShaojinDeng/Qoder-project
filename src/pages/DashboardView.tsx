@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Gauge,
+  Info,
   Lightbulb,
   ListFilter,
   ShieldCheck,
@@ -52,8 +53,12 @@ const TREND_VIEWS: {
   { id: "volume", label: "请求量级趋势", metricIds: ["search_request_count"] },
   {
     id: "quality",
-    label: "成功率 / 耗时趋势",
-    metricIds: ["order_success_rate", "p95_response_ms"],
+    label: "准确率 / 成功率 / 耗时趋势",
+    metricIds: [
+      "search_accuracy_rate",
+      "order_success_rate",
+      "p95_response_ms",
+    ],
   },
 ];
 
@@ -349,6 +354,32 @@ function HealthOverview({
           );
         })}
       </div>
+
+      {/* 数据源分批接入期间，总分只覆盖部分维度：必须与得分同时告知覆盖范围 */}
+      {healthScore.coverage.scoredDomains < healthScore.coverage.totalDomains ? (
+        <div className="border-t border-border bg-surface-muted px-4 py-2.5">
+          <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-text-muted">
+            <Info
+              className={`mt-0.5 size-3.5 shrink-0 ${
+                healthScore.coverage.confidence === "low"
+                  ? "text-status-watch"
+                  : "text-text-subtle"
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              <span className="font-semibold">
+                维度覆盖率{" "}
+                <span className="tabular-nums">
+                  {formatPercent(healthScore.coverage.coveredWeight, 0)}
+                </span>
+                {healthScore.coverage.confidence === "low" ? " · 低置信" : ""}
+              </span>
+              ：{healthScore.coverage.note}
+            </span>
+          </p>
+        </div>
+      ) : null}
 
       {healthScore.topIssues.length > 0 ? (
         <div className="border-t border-border px-4 py-2.5">

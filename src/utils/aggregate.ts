@@ -50,11 +50,63 @@ type MetricExtractor = (records: NormalizedRecord[]) => {
   sampleSize: NullableNumber;
 };
 
+/**
+ * 命中某维度取值的记录集合（保留权重语义）。
+ * 计数一律走 weightByFlag / sumEventWeights，不得直接取 `.length`。
+ */
 const byFlag = (records: NormalizedRecord[], key: string, yes: string) =>
-  records.filter((r) => r.dimensions[key] === yes).length;
+  records.filter((r) => r.dimensions[key] === yes);
 
 const byKind = (records: NormalizedRecord[], kind: NormalizedRecord["kind"]) =>
   records.filter((r) => r.kind === kind);
+
+/** 命中某维度取值的**事件权重和** */
+function weightByFlag(
+  records: NormalizedRecord[],
+  key: string,
+  yes: string,
+): number {
+  return sumEventWeights(byFlag(records, key, yes));
+}
+
+/**
+ * 维度存在性：该批记录里是否**至少有一条**携带指定维度。
+ *
+ * 为什么需要它：`coveredKinds` 只能说明"源声明会产出这类记录"，
+ * 说明不了"源在这类记录上提供了这个字段"。
+ * 例如 sql_query 准确率模板产出 `search_request`，但只带 accurate 维度，
+ * 没有 hasAvailability —— 此时有效有房率是**不可观测**，必须记 null，
+ * 绝不能因为"过滤出 0 条"就算成 0%（SPEC.md：null ≠ 0）。
+ */
+export function hasDimension(
+  records: NormalizedRecord[],
+  key: string,
+): boolean {
+  return records.some((r) => r.dimensions[key] !== undefined);
+}
+
+/**
+ * 带维度存在性门控的比率：分母 = Σweight，分子 = 命中维度的 Σweight。
+ *
+ * 三种"给不出数"的情形一律 null：
+ * 1. 分母权重为 0（窗口内没有该类记录）；
+ * 2. 整批记录都没有该维度（源不提供该字段）；
+ * 3. ratio 自身分母为 0。
+ */
+function dimensionRate(
+  records: NormalizedRecord[],
+  key: string,
+  yes: string,
+): { value: NullableNumber; sampleSize: NullableNumber } {
+  const total = sumEventWeights(records);
+  if (total === 0 || !hasDimension(records, key)) {
+    return { value: null, sampleSize: null };
+  }
+  return {
+    value: toPercent(ratio(weightByFlag(records, key, yes), total)),
+    sampleSize: total,
+  };
+}
 
 /**
  * 事件权重：一条记录代表的真实事件数，缺省为 1。
@@ -168,17 +220,92 @@ export function uncoveredReason(
 /** P95 口径使用的分位点，与 metricDefinitions.p95_response_ms.formula 保持一致 */
 export const P95_QUANTILE = 0.95;
 
+/**
+ * 指标在"记录类型已覆盖"前提下仍算不出数的字段级原因。
+ *
+ * `METRIC_REQUIRED_KINDS` 只能回答"源有没有这类记录"，回答不了
+ * "源在这类记录上有没有给出判定所需的字段"。真实源分批接入时后者更常见：
+ * sql_query 准确率模板产出 search_request，却只有 accurate 维度，
+ * 没有 hasAvailability / ms ⇒ 有效有房率与 P95 是**不可观测**，
+ * 而不是"窗口内没有记录"。两者的运维含义完全不同，必须分开说。
+ */
+const METRIC_REQUIRED_FIELDS: Partial<
+  Record<
+    MetricId,
+    { kind: NormalizedRecordKind; dimension?: string; field?: string }[]
+  >
+> = {
+  search_accuracy_rate: [
+    { kind: "search_request", dimension: "accurate" },
+  ],
+  valid_availability_rate: [
+    { kind: "search_request", dimension: "hasAvailability" },
+  ],
+  price_verify_match_rate: [{ kind: "price_verify", dimension: "matched" }],
+  order_request_rate: [{ kind: "price_verify", dimension: "matched" }],
+  order_success_rate: [{ kind: "order_request", dimension: "success" }],
+  end_to_end_conversion_rate: [
+    { kind: "order_request", dimension: "success" },
+  ],
+  p95_response_ms: [{ kind: "search_request", field: "ms" }],
+};
+
+/** 字段的中文称谓，用于缺口说明文案 */
+const FIELD_LABELS: Record<string, string> = {
+  accurate: "准确标记（accurate）",
+  hasAvailability: "有房标记（hasAvailability）",
+  matched: "验价一致标记（matched）",
+  success: "下单结果标记（success）",
+  ms: "响应耗时（ms）",
+};
+
+/**
+ * 返回"已接通源缺少该指标所需字段"的说明；不属于该情形时返回 null。
+ *
+ * 判据：该 kind **有**记录，但记录上从未出现过所需维度/字段。
+ * 若该 kind 一条记录都没有，说明是"窗口内无记录"，交由调用方走原文案。
+ */
+export function missingFieldReason(
+  id: MetricId,
+  records: NormalizedRecord[],
+): string | null {
+  const requirements = METRIC_REQUIRED_FIELDS[id];
+  if (!requirements) return null;
+
+  const missing: string[] = [];
+
+  for (const requirement of requirements) {
+    const kindRecords = byKind(records, requirement.kind);
+    if (kindRecords.length === 0) continue;
+
+    if (requirement.dimension) {
+      if (!hasDimension(kindRecords, requirement.dimension)) {
+        missing.push(
+          FIELD_LABELS[requirement.dimension] ?? requirement.dimension,
+        );
+      }
+    } else if (requirement.field) {
+      const present = kindRecords.some(
+        (r) => r.fields[requirement.field as keyof typeof r.fields] !== undefined,
+      );
+      if (!present) {
+        missing.push(FIELD_LABELS[requirement.field] ?? requirement.field);
+      }
+    }
+  }
+
+  if (missing.length === 0) return null;
+  return `当前已接通的数据源未提供该指标所需的字段（缺 ${missing.join("、")}）`;
+}
+
 /** 指标 ID → 取数逻辑。新增指标必须在此登记，否则编译期报错。 */
 export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
   // ---------- quality 报价质量 ----------
   search_accuracy_rate: (records) => {
     const searches = byKind(records, "search_request");
-    const accurate = byFlag(searches, "accurate", "Y");
-    const total = searches.length;
-    return {
-      value: toPercent(ratio(accurate, total)),
-      sampleSize: total || null,
-    };
+    // 源侧一行是聚合计数 ⇒ 按权重求和（Σweight = 总请求数），
+    // 且源不带 accurate 维度时记 null，不退化成 0%
+    return dimensionRate(searches, "accurate", "Y");
   },
 
   inaccuracy_event_count: (records) => {
@@ -191,33 +318,29 @@ export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
   // ---------- conversion 全链路转化 ----------
   search_request_count: (records) => {
     const searches = byKind(records, "search_request");
-    return { value: searches.length, sampleSize: searches.length || null };
+    // 量级同样按权重求和：sql_query 源一行 = 一个时间桶的聚合计数
+    const value = sumEventWeights(searches);
+    return { value: value || null, sampleSize: value || null };
   },
 
   valid_availability_rate: (records) => {
     const searches = byKind(records, "search_request");
-    const available = byFlag(searches, "hasAvailability", "Y");
-    const total = searches.length;
-    return {
-      value: toPercent(ratio(available, total)),
-      sampleSize: total || null,
-    };
+    return dimensionRate(searches, "hasAvailability", "Y");
   },
 
   price_verify_match_rate: (records) => {
     const verifies = byKind(records, "price_verify");
-    const matched = byFlag(verifies, "matched", "Y");
-    const total = verifies.length;
-    return {
-      value: toPercent(ratio(matched, total)),
-      sampleSize: total || null,
-    };
+    return dimensionRate(verifies, "matched", "Y");
   },
 
   order_request_rate: (records) => {
     const verifies = byKind(records, "price_verify");
-    const matched = byFlag(verifies, "matched", "Y");
-    const orders = byKind(records, "order_request").length;
+    // 验价通过数是本指标的分母：验价源没提供 matched 维度时不可观测
+    if (!hasDimension(verifies, "matched")) {
+      return { value: null, sampleSize: null };
+    }
+    const matched = weightByFlag(verifies, "matched", "Y");
+    const orders = sumEventWeights(byKind(records, "order_request"));
     return {
       value: toPercent(ratio(orders, matched)),
       sampleSize: matched || null,
@@ -226,24 +349,19 @@ export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
 
   order_success_rate: (records) => {
     const orders = byKind(records, "order_request");
-    const success = byFlag(orders, "success", "Y");
-    const total = orders.length;
-    return {
-      value: toPercent(ratio(success, total)),
-      sampleSize: total || null,
-    };
+    return dimensionRate(orders, "success", "Y");
   },
 
   end_to_end_conversion_rate: (records) => {
     const searches = byKind(records, "search_request");
-    const successOrders = byFlag(
-      byKind(records, "order_request"),
-      "success",
-      "Y",
-    );
-    const total = searches.length;
+    const orders = byKind(records, "order_request");
+    // 分子需要下单成功维度；缺维度时不得按 0 计（会把转化率算成 0%）
+    if (!hasDimension(orders, "success")) {
+      return { value: null, sampleSize: null };
+    }
+    const total = sumEventWeights(searches);
     return {
-      value: toPercent(ratio(successOrders, total)),
+      value: toPercent(ratio(weightByFlag(orders, "success", "Y"), total)),
       sampleSize: total || null,
     };
   },
@@ -505,6 +623,15 @@ const FUNNEL_STAGES: {
    * 未被已接通源覆盖时 count 记 null（无数据），而不是 0（真无记录）。
    */
   requires: NormalizedRecordKind[];
+  /**
+   * 该阶段判定所依赖的维度。
+   *
+   * 与 `requires` 的区别：requires 管"有没有这类记录"，
+   * 本字段管"这类记录上有没有这个字段"。源只给聚合计数、
+   * 不给该维度时（如 sql_query 源没有 hasAvailability），
+   * 阶段同样不可观测，必须记 null，绝不能因为筛出 0 条就画成 0。
+   */
+  dimension?: string;
 }[] = [
   {
     key: "search_request",
@@ -518,6 +645,7 @@ const FUNNEL_STAGES: {
     match: (r) =>
       r.kind === "search_request" && r.dimensions.hasAvailability === "Y",
     requires: ["search_request"],
+    dimension: "hasAvailability",
   },
   {
     key: "price_verify_request",
@@ -530,6 +658,7 @@ const FUNNEL_STAGES: {
     label: "验价通过",
     match: (r) => r.kind === "price_verify" && r.dimensions.matched === "Y",
     requires: ["price_verify"],
+    dimension: "matched",
   },
   {
     key: "order_request",
@@ -542,6 +671,7 @@ const FUNNEL_STAGES: {
     label: "下单成功",
     match: (r) => r.kind === "order_request" && r.dimensions.success === "Y",
     requires: ["order_request"],
+    dimension: "success",
   },
 ];
 
@@ -552,15 +682,26 @@ export function computeFunnel(
   origin: DataOrigin,
   coverage: RecordKindCoverage = null,
 ): FunnelModel {
-  const counts = FUNNEL_STAGES.map((stage) => ({
-    ...stage,
+  const counts = FUNNEL_STAGES.map((stage) => {
     // 无已接通源覆盖该阶段时记 null（不可观测），不得冒充 0
-    count: stage.requires.some(
-      (kind) => coverage !== null && !coverage.has(kind),
-    )
-      ? null
-      : records.filter(stage.match).length,
-  }));
+    if (
+      stage.requires.some((kind) => coverage !== null && !coverage.has(kind))
+    ) {
+      return { ...stage, count: null as NullableNumber };
+    }
+
+    // 判定维度在该阶段的记录上整体缺失时同样不可观测
+    if (
+      stage.dimension &&
+      !hasDimension(byKind(records, stage.requires[0]), stage.dimension)
+    ) {
+      return { ...stage, count: null as NullableNumber };
+    }
+
+    const matched = records.filter(stage.match);
+    // 按权重求和：聚合计数源一行代表 weight 次真实事件
+    return { ...stage, count: sumEventWeights(matched) as NullableNumber };
+  });
 
   const firstCount = counts[0]?.count ?? null;
 

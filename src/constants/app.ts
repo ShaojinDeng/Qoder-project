@@ -16,7 +16,14 @@ export const APP_VERSION = "0.1.0";
  * 切换为平铺明细（GetErrorSession）+ 分层抽样加权；归属口径据实测收紧为
  * 恒供应商侧（见 metricDefinitions 的 SS_SAMPLING_CAVEAT / SS_ATTRIBUTION_CAVEAT）。
  */
-export const METRIC_SCHEMA_VERSION = "2026.11.3";
+/**
+ * 2026.11.4：接入 sql_query 准确率模板（供应商准确率概览 + 按小时趋势）作为
+ * 查价量级与报价准确率的权威分母源；`search_request_count` /
+ * `search_accuracy_rate` 的分母口径由"查价请求"收紧为"到达 SS 的验价回源样本"，
+ * `inaccuracy_event_count` 改为不计分（绝对量级不可跨供应商比较）；
+ * 综合健康度新增维度覆盖率标注，避免部分接入时总分被误读。
+ */
+export const METRIC_SCHEMA_VERSION = "2026.11.4";
 
 /** 报告模板版本 */
 export const REPORT_TEMPLATE_VERSION = "1.0.0";

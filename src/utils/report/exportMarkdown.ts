@@ -252,6 +252,16 @@ function renderHealthScore(
     `综合健康度 **${healthScore.totalScore} 分**（等级：${HEALTH_LABELS[healthScore.level]}）。`,
   );
   lines.push(`口径：${healthScore.definition.formula}`);
+
+  // 覆盖率与得分同口径导出：与预览区 CoverageNote、PDF 打印视图保持一致
+  if (healthScore.coverage.scoredDomains < healthScore.coverage.totalDomains) {
+    lines.push(
+      `维度覆盖率 ${formatPercent(healthScore.coverage.coveredWeight, 0)}${
+        healthScore.coverage.confidence === "low" ? "（低置信）" : ""
+      }：${healthScore.coverage.note}`,
+    );
+  }
+
   lines.push("");
   lines.push("| 维度 | 得分 | 权重 | 加权贡献 | 等级 |");
   lines.push("| --- | ---: | ---: | ---: | --- |");

@@ -19,6 +19,7 @@ import { TrendChart } from "@/components/charts/TrendChart";
 import { ParetoChart } from "@/components/charts/ParetoChart";
 import {
   BlockTitle,
+  CoverageNote,
   DefinitionBlock,
   EmptyNote,
   SummaryBlock,
@@ -147,6 +148,8 @@ export function ReportSectionBody({
             </strong>
             。得分口径：{healthScore.definition.formula}
           </p>
+
+          <CoverageNote coverage={healthScore.coverage} />
 
           <table className={REPORT_TABLE_CLASS}>
             <thead>

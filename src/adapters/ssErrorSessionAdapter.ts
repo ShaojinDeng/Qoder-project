@@ -120,7 +120,7 @@ export interface SsErrorSessionAdapterOptions extends SsAdapterOptions {
  * 有并发上限的 map。
  * 顺序无关（结果按输入下标写回），但输出数组顺序与输入一致 ⇒ 确定性。
  */
-async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
   worker: (item: T, index: number) => Promise<R>,

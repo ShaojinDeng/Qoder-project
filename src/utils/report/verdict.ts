@@ -201,10 +201,17 @@ export function buildOverallStatement(
     .map((d) => `${d.label} ${d.score} 分`)
     .join("、");
 
+  // 数据源分批接入期间，总分只覆盖部分维度：结论里必须写明覆盖范围，
+  // 否则外部复盘方会把"局部得分"读成"全维度体检结论"。
+  const coverage = healthScore.coverage;
+  const coverageText =
+    coverage.scoredDomains < coverage.totalDomains ? `${coverage.note}。` : "";
+
   return (
     `${supplierName}（${windowLabel}）综合健康度得分为 ${healthScore.totalScore} 分，` +
     `体检结论为「${verdictLabel(verdict)}」。` +
     (dimensionText ? `分维度得分：${dimensionText}。` : "") +
+    coverageText +
     weakestText +
     `本报告全部数字由系统按既定口径确定性计算，口径明细见附录。`
   );

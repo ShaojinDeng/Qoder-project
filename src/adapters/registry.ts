@@ -30,6 +30,12 @@ import {
   SS_ERROR_SESSION_SOURCE,
   type SsErrorSessionAdapterOptions,
 } from "./ssErrorSessionAdapter";
+import {
+  SqlRateAccuracyAdapter,
+  SQL_RATE_ACCURACY_DESCRIPTOR,
+  SQL_RATE_ACCURACY_SOURCE,
+  type SqlRateAccuracyAdapterOptions,
+} from "./sqlRateAccuracyAdapter";
 import { groupByKind, detectConflicts } from "./normalize";
 
 /**
@@ -46,6 +52,7 @@ const DOMAIN_SOURCE_ORDER: Record<MetricDomain, McpSourceId[]> = {
   quality: [
     "qwen_hotel_search",
     "qwen_hotel_order",
+    "sql_rate_accuracy",
     "ss_error_session",
     "ss_rate_accuracy",
     "backend_distribution_api",
@@ -54,6 +61,7 @@ const DOMAIN_SOURCE_ORDER: Record<MetricDomain, McpSourceId[]> = {
   conversion: [
     "qwen_hotel_search",
     "qwen_hotel_order",
+    "sql_rate_accuracy",
     "backend_distribution_api",
     "mock_local",
   ],
@@ -76,6 +84,7 @@ const DOMAIN_SOURCE_ORDER: Record<MetricDomain, McpSourceId[]> = {
 export const PRIMARY_SOURCES: string[] = [
   "qwen/hotel_search.query",
   "qwen/hotel_order.query",
+  SQL_RATE_ACCURACY_SOURCE,
   SS_ERROR_SESSION_SOURCE,
   SS_RATE_ACCURACY_SOURCE,
   "api:backend/distribution",
@@ -96,6 +105,14 @@ export interface RegistryOptions {
    * 此时聚合树适配器不会被实例化。
    */
   ssErrorSession?: SsErrorSessionAdapterOptions;
+  /**
+   * sql_query 准确率模板源接线配置。
+   *
+   * 与 ss_error_session **互补而非互斥**：本源提供请求分母与准确/不准计数
+   * （`search_request` 记录），ss 明细源提供不准事件的原因与归属
+   * （`failure_event` 记录），两者 kind 不同，不会重复计数。
+   */
+  sqlRateAccuracy?: SqlRateAccuracyAdapterOptions;
   /**
    * 非演示模式下是否保留 mock_local 兜底，默认 true（保持既有降级行为）。
    * 接真实源联调时应显式置 false，否则演示数据会与真实数据混合，
@@ -123,12 +140,18 @@ export function createAdapterRegistry(
       ? [new SsRateAccuracyAdapter(options.ss)]
       : [];
 
+  // 准确率分母源：仅在显式提供配置时实例化（opt-in，未接线源不污染降级横幅）
+  const sqlAdapters: SupplierDataAdapter[] = options.sqlRateAccuracy
+    ? [new SqlRateAccuracyAdapter(options.sqlRateAccuracy)]
+    : [];
+
   const adapters: SupplierDataAdapter[] = demoMode
     ? [new MockSupplierAdapter()]
     : [
         new QwenHotelSearchAdapter(options.qwen ?? {}),
         new QwenHotelOrderAdapter(options.qwen ?? {}),
         ...ssAdapters,
+        ...sqlAdapters,
         ...(includeMockFallback ? [new MockSupplierAdapter()] : []),
         ...(options.extra ?? []),
       ];
@@ -162,6 +185,7 @@ export function listToolDescriptors() {
   return [
     QWEN_HOTEL_SEARCH_DESCRIPTOR,
     QWEN_HOTEL_ORDER_DESCRIPTOR,
+    SQL_RATE_ACCURACY_DESCRIPTOR,
     SS_ERROR_SESSION_DESCRIPTOR,
     SS_RATE_ACCURACY_DESCRIPTOR,
     MOCK_TOOL_DESCRIPTOR,

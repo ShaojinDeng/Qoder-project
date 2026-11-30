@@ -45,6 +45,7 @@ export const KPI_METRIC_ORDER: MetricId[] = [
 /** 趋势图默认展示的指标 */
 export const TREND_METRIC_IDS: MetricId[] = [
   "search_request_count",
+  "search_accuracy_rate",
   "order_success_rate",
   "p95_response_ms",
 ];
