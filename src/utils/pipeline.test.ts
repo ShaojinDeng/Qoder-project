@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type {
   AdaptedDataset,
+  DataOrigin,
   MetricId,
+  NormalizedRecord,
   OwnershipParty,
   SupplierDataAdapter,
   SupplierMetricSnapshot,
@@ -22,8 +24,11 @@ import { buildSnapshot, listNoDataMetrics } from "@/utils/snapshot";
 import {
   P95_QUANTILE,
   RECORD_KIND_ORDER,
+  computeAllMetrics,
   findFunnelBottleneck,
+  sumEventWeights,
 } from "@/utils/aggregate";
+import { computeHealthScore } from "@/utils/scoring";
 import { formatFailedSources } from "@/utils/format";
 import {
   createWindowFromPreset,
@@ -612,5 +617,120 @@ describe("记录类型覆盖门控：未接通不得冒充 0", () => {
     for (const kind of snapshot.coveredKinds) {
       expect(RECORD_KIND_ORDER).toContain(kind);
     }
+  });
+});
+
+describe("权重感知与 null 而非 0 的断言", () => {
+  const WINDOW = createWindowFromPreset("last_7d", "2026-11-30");
+  const ORIGIN: DataOrigin = { provenance: "real", source: "test" };
+
+  function makeRecord(
+    kind: NormalizedRecord["kind"],
+    weight: number,
+    dimensions: Record<string, string> = {},
+    fields: Record<string, number> = {},
+  ): NormalizedRecord {
+    return {
+      kind,
+      supplierCode: "TEST-001",
+      occurredOn: "2026-11-25",
+      fields: fields as NormalizedRecord["fields"],
+      dimensions,
+      origin: ORIGIN,
+      weight,
+    };
+  }
+
+  it("只有 accurate 维度、无 hasAvailability/ms 时，相关指标为 null 而非 0", () => {
+    const records: NormalizedRecord[] = [
+      makeRecord("search_request", 100, { accurate: "Y" }),
+      makeRecord("search_request", 50, { accurate: "N" }),
+    ];
+
+    const metrics = computeAllMetrics(
+      ALL_METRIC_IDS as MetricId[],
+      records,
+      WINDOW,
+      ORIGIN,
+    );
+
+    expect(metrics.search_accuracy_rate.value).not.toBeNull();
+    expect(metrics.search_accuracy_rate.value).toBeCloseTo(66.67, 1);
+    expect(metrics.valid_availability_rate.value).toBeNull();
+    expect(metrics.valid_availability_rate.status).toBe("no_data");
+    expect(metrics.p95_response_ms.value).toBeNull();
+    expect(metrics.p95_response_ms.status).toBe("no_data");
+    expect(metrics.search_request_count.value).toBe(150);
+  });
+
+  it("权重求和：Σweight = 总请求数，而非记录条数", () => {
+    const records: NormalizedRecord[] = [
+      makeRecord("search_request", 100, { accurate: "Y" }),
+      makeRecord("search_request", 50, { accurate: "N" }),
+    ];
+
+    expect(sumEventWeights(records)).toBe(150);
+    expect(records.length).toBe(2);
+  });
+});
+
+describe("computeHealthScore.coverage：维度覆盖说明", () => {
+  const WINDOW = createWindowFromPreset("last_7d", "2026-11-30");
+  const ORIGIN: DataOrigin = { provenance: "real", source: "test" };
+
+  function makeRecord(
+    kind: NormalizedRecord["kind"],
+    weight: number,
+    dimensions: Record<string, string> = {},
+  ): NormalizedRecord {
+    return {
+      kind,
+      supplierCode: "TEST-001",
+      occurredOn: "2026-11-25",
+      fields: {},
+      dimensions,
+      origin: ORIGIN,
+      weight,
+    };
+  }
+
+  it("只有 quality 维度有数据时，coverage 显式标注低置信", () => {
+    const records: NormalizedRecord[] = [
+      makeRecord("search_request", 100, { accurate: "Y" }),
+      makeRecord("search_request", 20, { accurate: "N" }),
+    ];
+
+    const metrics = computeAllMetrics(
+      ALL_METRIC_IDS as MetricId[],
+      records,
+      WINDOW,
+      ORIGIN,
+    );
+
+    const healthScore = computeHealthScore(metrics, WINDOW, ORIGIN);
+
+    expect(healthScore.coverage.scoredDomains).toBe(1);
+    expect(healthScore.coverage.totalDomains).toBe(5);
+    expect(healthScore.coverage.coveredWeight).toBeCloseTo(0.3, 2);
+    expect(healthScore.coverage.confidence).toBe("low");
+    expect(healthScore.coverage.note).toContain("1/5");
+    expect(healthScore.coverage.note).toContain("30%");
+  });
+
+  it("全部维度无数据时，coverage 显式标注无可计分维度", () => {
+    const records: NormalizedRecord[] = [];
+    const metrics = computeAllMetrics(
+      ALL_METRIC_IDS as MetricId[],
+      records,
+      WINDOW,
+      ORIGIN,
+    );
+
+    const healthScore = computeHealthScore(metrics, WINDOW, ORIGIN);
+
+    expect(healthScore.coverage.scoredDomains).toBe(0);
+    expect(healthScore.coverage.coveredWeight).toBe(0);
+    expect(healthScore.coverage.confidence).toBe("low");
+    expect(healthScore.coverage.note).toContain("无可计分维度");
   });
 });
