@@ -16,6 +16,7 @@ import { createRealOrigin } from "./demo";
 import { findFieldMapping } from "./fieldMappings";
 import {
   parseMarkdownTable,
+  readDateCell,
   readDateTimeCell,
   readNumericCell,
 } from "./markdownTable";
@@ -25,31 +26,51 @@ import { buildStrataPlans, mapWithConcurrency } from "./ssErrorSessionAdapter";
 /**
  * sql_query 真实适配器（SelectDB rateaccuracy 模板）。
  *
- * 对接工具：`template_rate_accuracy`，按 `template_id` 选择模板：
+ * 两条取数路径（同一个 server，两个 tool）：
+ *
+ * **主路径：裸 SQL `query_rate_accuracy`**，按日聚合一次取回整个窗口：
+ *   `| stat_date | total_cnt | accurate_cnt | problem_cnt |`
+ * 实测优势（2026-11，供应商 1589，30 天窗口）：
+ *   - 27ms 返回 30 行，而模板 8 需要 5 次分片调用、约 2.5s；
+ *   - **不受 200 行静默截断限制**（该限制只在模板引擎侧），窗口可以放到 31 天；
+ *   - 按日聚合的行数 = 天数，天然远小于任何截断阈值。
+ *
+ * **回退路径：模板 `template_rate_accuracy`**（裸 SQL 失败时启用）：
  *   - 模板 4「供应商准确率概览」：整窗口一行汇总
  *     `| SupplierID | 总请求数 | 准确数 | 问题数 | 准确率% | 独立Session数 | 涉及机构号数 |`
  *   - 模板 8「按小时趋势」：每小时一行
  *     `| 时间段 | 总请求数 | 准确数 | 问题数 | 准确率% |`
  *
+ * 为什么保留回退而不是只留裸 SQL：裸 SQL 依赖表名与列名，源侧改表结构时会整体失效；
+ * 模板是网关维护的稳定契约。两条路径互为冗余，任一条失败都不至于让看板空掉。
+ *
  * 为什么需要它（2026-11 实测）：ss_tool 的 GetErrorSession 只有"不准事件"分子，
  * 没有请求分母，导致报价准确率与查价量级无法计算。本源补上分母，
  * 是 `search_request_count` / `search_accuracy_rate` 的权威源。
  *
- * 三个必须兜住的源特性：
+ * 四个必须兜住的源特性：
  * 1. 网关把结果渲染成 **Markdown 表格文本**（不是 JSON），
  *    transport 必须用 `contentMode: "text"`，解析交给 markdownTable；
  * 2. 网关对 `notifications/initialized` 返回 404，
  *    transport 必须 `skipInitializedNotification: true`；
- * 3. 结果在 **200 行处静默截断**（`共 N 条记录` 同样报 200，无法自证），
+ * 3. **模板路径**的结果在 200 行处静默截断（`共 N 条记录` 同样报 200，无法自证），
  *    因此模板 8 必须按 ≤7 天分片（7×24=168 行 < 200），
  *    并用「Σ分片总请求数 == 模板 4 整窗口总请求数」做交叉校验，
- *    不一致即判 degraded 并显式告警，绝不静默少算。
+ *    不一致即判 degraded 并显式告警，绝不静默少算；
+ * 4. 网关对慢查询直接回 **504**，因此裸 SQL 必须同时限制窗口天数
+ *    （`SQL_MAX_BARE_WINDOW_DAYS`）与超时（`SQL_BARE_TIMEOUT_MS` < 网关 30s），
+ *    把慢查询挡在客户端而不是等网关掐断。
  *
  * 记录构造（让既有的"按权重求和"聚合口径直接复用）：
  * 源的一行是**聚合计数**而非逐条明细。适配器把每个时间桶拆成两条记录：
  *   准确（weight = 准确数，accurate = Y）与不准（weight = 问题数，accurate = N）。
  * 于是 Σweight = 总请求数，加权占比 = 准确率%，可与源侧 `准确率%` 交叉校验。
  * 计数为 0 的一侧**不产出记录**（避免 weight=0 被归一化器丢弃后产生噪声清洗日志）。
+ *
+ * 准确率判定口径（2026-11 实测三条路径交叉验证）：
+ *   模板 4「准确数」4224 == 裸 SQL `issue_id = 0` 计数 4224 == 含 1001/1002 的计数 4224，
+ *   故准确判定采用 `issue_id = 0`（字典中 1001/1002 标注"视为准确"，实测该供应商无此类记录，
+ *   两种写法等价；取更严格的 `= 0` 以便与模板逐位对齐）。
  *
  * 口径边界：本源没有耗时、有房、验价、下单字段 ⇒ P95、验价一致率、
  * 下单成功率等指标继续走 no_data 安全降级（null，不用 0 兜底）。
@@ -60,6 +81,19 @@ import { buildStrataPlans, mapWithConcurrency } from "./ssErrorSessionAdapter";
 
 /** 源标识：与 PRIMARY_SOURCES / createRealOrigin 保持一致 */
 export const SQL_RATE_ACCURACY_SOURCE = "sql_query/template_rate_accuracy";
+
+/** 裸 SQL 工具名（与模板工具同一 server，不同 tool） */
+export const SQL_BARE_TOOL = "query_rate_accuracy";
+
+/**
+ * 准确率明细表名。
+ *
+ * 故意**不**做成可配置项：SQL 是字符串拼接的，任何外部可控的表名/列名
+ * 都是注入面。表名写死在代码里，供应商 ID 经 `resolveSsSupplierId`
+ * 校验为有限正整数，日期经 `isIsoDate` 校验为 `YYYY-MM-DD`，
+ * 因此拼出来的语句里不存在未经验证的外部输入。
+ */
+export const SQL_RATE_ACCURACY_TABLE = "rate_accuracy_supplier";
 
 /** 模板 ID：供应商准确率概览（整窗口一行汇总） */
 export const SQL_TEMPLATE_OVERVIEW = 4;
@@ -73,8 +107,34 @@ export const SQL_TEMPLATE_HOURLY = 8;
  */
 export const SQL_MAX_SHARD_DAYS = 7;
 
+/**
+ * 裸 SQL 单次调用的最大窗口天数。
+ *
+ * 上界由**网关慢查询 504** 决定，不是行数截断（裸 SQL 不受 200 行限制）。
+ * 实测 30 天窗口 27ms 返回，31 天留一天余量；超出则分片并发。
+ */
+export const SQL_MAX_BARE_WINDOW_DAYS = 31;
+
+/**
+ * 裸 SQL 的超时上限（毫秒）。
+ *
+ * 必须**小于网关的 30s 慢查询阈值**：客户端先超时才能拿到明确的 `timeout`
+ * 错误码并回退到模板路径；等网关掐断只会得到一个难以归因的 504。
+ */
+export const SQL_BARE_TIMEOUT_MS = 25_000;
+
 /** 分片并发上限（实测网关稳定，串行慢 3 倍以上） */
 export const SQL_MAX_CONCURRENCY = 4;
+
+/**
+ * 裸 SQL 用来表达「窗口内确实没有记录」的原因前缀。
+ *
+ * 为什么不直接返回 Result：`BareSqlAttempt` 只区分"成功"与"换模板路径"，
+ * 而"零行"既不是成功（没数据可归一化）也不该换路径（模板读同一张表，
+ * 只会再花几秒得出同样结论）。用一个显式前缀把它从 fallback 里分出来，
+ * 让 fetch() 短路成 `empty_result`，比给联合类型再加一个分支更贴合调用点。
+ */
+const EMPTY_RESULT_PREFIX = "EMPTY:";
 
 /** 源列名 → 内部语义。按名字取列，绝不假设列顺序 */
 const COL = {
@@ -84,17 +144,39 @@ const COL = {
   problem: ["问题数", "不准数"],
 } as const satisfies Record<string, readonly string[]>;
 
+/** 裸 SQL 日聚合结果的列名 → 内部语义（同样按名字取列） */
+const DAILY_COL = {
+  date: ["stat_date", "统计日期", "日期"],
+  total: ["total_cnt", "总请求数", "请求总数"],
+  accurate: ["accurate_cnt", "准确数"],
+  problem: ["problem_cnt", "问题数", "不准数"],
+} as const satisfies Record<string, readonly string[]>;
+
 export const SQL_RATE_ACCURACY_DESCRIPTOR: McpToolDescriptor = {
   sourceId: "sql_rate_accuracy",
   server: "sql_query",
   tool: "template_rate_accuracy",
   description:
-    "SelectDB 准确率模板（概览 + 按小时趋势），提供验价回源样本的请求分母、准确/不准计数与分时段趋势；无耗时、验价与下单字段",
+    "SelectDB 准确率源（裸 SQL 按日聚合为主，模板概览 + 按小时趋势为回退），提供验价回源样本的请求分母、准确/不准计数与分时段趋势；无耗时、验价与下单字段",
   domains: ["quality", "conversion"],
   providesMetrics: ["search_request_count", "search_accuracy_rate"],
   producesKinds: ["search_request"],
   schemaVersion: METRIC_SCHEMA_VERSION,
   available: false,
+};
+
+/**
+ * 裸 SQL 调用的 descriptor。
+ *
+ * 为什么要单独一份：`McpToolDescriptor.tool` 是单个字符串，而
+ * `callMcpTool` 正是用它作为 JSON-RPC 的 `params.name`。
+ * 同一适配器要在两个 tool 之间切换，只能按调用替换 descriptor。
+ * `sourceId` / `server` / `schemaVersion` 与主 descriptor 保持一致，
+ * 因此溯源附录、PRIMARY_SOURCES 采信与口径版本检测都不受影响。
+ */
+export const SQL_BARE_DESCRIPTOR: McpToolDescriptor = {
+  ...SQL_RATE_ACCURACY_DESCRIPTOR,
+  tool: SQL_BARE_TOOL,
 };
 
 export interface SqlRateAccuracyAdapterOptions {
@@ -110,6 +192,18 @@ export interface SqlRateAccuracyAdapterOptions {
   retries?: number;
   /** 模板 8 单次调用的最大天数，默认 7（受 200 行截断约束） */
   maxShardDays?: number;
+  /**
+   * 裸 SQL 单次调用的最大窗口天数，默认 31（受网关慢查询 504 约束）。
+   * 调小可以进一步压低单次查询成本，代价是分片数与请求数上升。
+   */
+  maxBareWindowDays?: number;
+  /** 裸 SQL 超时毫秒，默认 25000（必须小于网关 30s 慢查询阈值） */
+  bareTimeoutMs?: number;
+  /**
+   * 是否启用裸 SQL 主路径，默认 true。
+   * 置 false 可强制只走模板路径（源侧改表结构导致裸 SQL 失效时的应急开关）。
+   */
+  preferBareSql?: boolean;
   /** 分片并发上限 */
   concurrency?: number;
   /** 供应商编码 → 数字 SupplierID 的显式映射（优先于纯数字解析） */
@@ -123,6 +217,122 @@ interface RowCounts {
   total: number | null;
   accurate: number | null;
   problem: number | null;
+}
+
+/** 一次裸 SQL 日聚合调用解析出的单日计数 */
+interface DailyCounts {
+  /** 归属日（`YYYY-MM-DD`，源侧 log_time 已是 Asia/Shanghai 墙上时间） */
+  date: ISODate;
+  total: number | null;
+  accurate: number | null;
+  problem: number | null;
+}
+
+/** 裸 SQL 日聚合的解析结果（含用于自证截断的声明行数） */
+export interface DailyAggregateTable {
+  rows: DailyCounts[];
+  /** 框定文案 `共 N 条记录` 声明的行数；解析不出为 null */
+  declaredRowCount: number | null;
+  /** 表头里是否存在日期列：区分"窗口内没数据"与"源改了列名" */
+  hasDateColumn: boolean;
+}
+
+/** 日期字符串校验：只接受 `YYYY-MM-DD`，拼进 SQL 前必须过这一关 */
+function isIsoDate(value: string): value is ISODate {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/**
+ * 拼按日聚合的准确率 SQL。
+ *
+ * 参数校验失败返回 null（调用方直接回退模板路径），
+ * 绝不把未校验的输入拼进 SQL 字符串。
+ */
+export function buildDailyAggregateSql(
+  supplierId: number,
+  start: ISODate,
+  end: ISODate,
+): string | null {
+  if (!Number.isInteger(supplierId) || supplierId <= 0) return null;
+  if (!isIsoDate(start) || !isIsoDate(end)) return null;
+
+  return [
+    "SELECT DATE_FORMAT(log_time, '%Y-%m-%d') AS stat_date,",
+    "COUNT(*) AS total_cnt,",
+    // 准确判定口径见文件头：issue_id = 0，与模板 4「准确数」实测逐位一致
+    "SUM(CASE WHEN issue_id = 0 THEN 1 ELSE 0 END) AS accurate_cnt,",
+    "SUM(CASE WHEN issue_id <> 0 THEN 1 ELSE 0 END) AS problem_cnt",
+    `FROM ${SQL_RATE_ACCURACY_TABLE}`,
+    `WHERE supplier_id = ${supplierId}`,
+    `AND log_time >= '${start} 00:00:00'`,
+    `AND log_time <= '${end} 23:59:59'`,
+    "GROUP BY DATE_FORMAT(log_time, '%Y-%m-%d')",
+    "ORDER BY stat_date",
+  ].join(" ");
+}
+
+/**
+ * 解析裸 SQL 日聚合返回的 Markdown 表格。
+ *
+ * 与模板路径同样严格：解析不出表格 → Result 失败（调用方映射为 invalid_payload
+ * 并回退模板），不返回空数组冒充"窗口内没有数据"。
+ *
+ * 额外返回两个自证信号：
+ * - `declaredRowCount`：源在框定文案里声明的行数，与实际解析行数比对可发现截断；
+ * - `hasDateColumn`：表头里有没有日期列。**这一项决定"零行"的含义**——
+ *   有日期列的零行 = 窗口内确实没有该供应商的记录；
+ *   没有日期列的零行 = 源改了列名（或返回了别的表），必须回退模板路径，
+ *   否则会把"契约漂移"静默呈现成"供应商没流量"。
+ */
+export function parseDailyAggregateRows(
+  raw: unknown,
+): Result<DailyAggregateTable> {
+  const text =
+    typeof raw === "object" && raw !== null && "text" in raw
+      ? (raw as UnknownRecord).text
+      : raw;
+
+  const parsed = parseMarkdownTable(text);
+  if (!parsed.ok) return parsed;
+
+  const rows: DailyCounts[] = [];
+
+  for (const row of parsed.value.rows) {
+    const total = readNumericCell(readColumn(row, DAILY_COL.total));
+    const accurate = readNumericCell(readColumn(row, DAILY_COL.accurate));
+    const problem = readNumericCell(readColumn(row, DAILY_COL.problem));
+
+    if (total === null && accurate === null && problem === null) continue;
+
+    // 日期列是日聚合的归属键：读不出来的行无法归桶，宁可丢弃也不猜
+    const withOffset = readDateCell(
+      readColumn(row, DAILY_COL.date),
+      SS_DEFAULT_UTC_OFFSET,
+    );
+    if (withOffset === null) continue;
+
+    rows.push({
+      date: datePartOf(withOffset),
+      total,
+      accurate,
+      problem,
+    });
+  }
+
+  const normalizedHeaders = parsed.value.headers.map((header) =>
+    header.replace(/\s/g, ""),
+  );
+
+  return {
+    ok: true,
+    value: {
+      rows,
+      declaredRowCount: parsed.value.declaredRowCount,
+      hasDateColumn: DAILY_COL.date.some((name) =>
+        normalizedHeaders.includes(name),
+      ),
+    },
+  };
 }
 
 /** 按名字读列：源列顺序随模板变化，硬编码下标会造成静默错账 */
@@ -217,6 +427,103 @@ function datePartOf(bucketAt: string): ISODate {
   return bucketAt.slice(0, 10);
 }
 
+/** 桶日期 → 累计计数（两条取数路径共用的中间态） */
+type BucketMap = Map<
+  ISODate,
+  { total: number; accurate: number; problem: number }
+>;
+
+/** 把桶计数累加进去（同一日多次命中时分片结果相加） */
+function accumulateBucket(
+  buckets: BucketMap,
+  date: ISODate,
+  counts: { total: number | null; accurate: number | null; problem: number | null },
+): void {
+  const entry = buckets.get(date) ?? { total: 0, accurate: 0, problem: 0 };
+  entry.total += counts.total ?? 0;
+  entry.accurate += counts.accurate ?? 0;
+  entry.problem += counts.problem ?? 0;
+  buckets.set(date, entry);
+}
+
+/**
+ * 把日桶拆成"准确 / 不准"两条加权记录。
+ *
+ * 为什么拆两条而不是给记录加计数字段：既有的聚合口径是"按 weight 求和 +
+ * 按维度取值筛选"（见 utils/aggregate 的 weightByFlag / dimensionRate），
+ * 拆成两条后 Σweight 恒等于总请求数，加权占比恒等于准确率%，
+ * 无需为本源单开一套聚合分支。
+ *
+ * 计数缺失时优先用「总数 - 另一侧」补全，仍缺则该侧不产出记录；
+ * 计数为 0 的一侧也不产出记录（避免 weight=0 被归一化器丢弃后产生噪声清洗日志）。
+ */
+function buildWeightedInputs(buckets: BucketMap): {
+  inputs: UnknownRecord[];
+  /** 各桶总请求数之和 */
+  bucketTotal: number;
+  /** 成功拆解为"准确 + 不准"的请求数之和 */
+  decomposedTotal: number;
+} {
+  const inputs: UnknownRecord[] = [];
+  let bucketTotal = 0;
+  let decomposedTotal = 0;
+
+  for (const date of [...buckets.keys()].sort()) {
+    const entry = buckets.get(date);
+    if (!entry) continue;
+
+    bucketTotal += entry.total;
+    const bucketAt = `${date}T00:00:00${SS_DEFAULT_UTC_OFFSET}`;
+
+    const accurate =
+      entry.accurate ||
+      (entry.problem ? Math.max(0, entry.total - entry.problem) : 0);
+    const problem =
+      entry.problem ||
+      (entry.accurate ? Math.max(0, entry.total - entry.accurate) : 0);
+    decomposedTotal += accurate + problem;
+
+    if (accurate > 0) {
+      inputs.push({
+        sqlBucketAt: bucketAt,
+        sqlEventWeight: accurate,
+        sqlAccurate: "Y",
+      });
+    }
+    if (problem > 0) {
+      inputs.push({
+        sqlBucketAt: bucketAt,
+        sqlEventWeight: problem,
+        sqlAccurate: "N",
+      });
+    }
+  }
+
+  return { inputs, bucketTotal, decomposedTotal };
+}
+
+/**
+ * 裸 SQL 路径的一次尝试结果。
+ *
+ * 用判别联合而不是抛异常：`fallback` 不是故障，是"这条路走不通，换模板路径"
+ * 的正常控制流；把它做成异常会让 catch 分支同时承担"真故障"与"换路"两种语义。
+ */
+type BareSqlAttempt =
+  | { kind: "success"; result: SourceFetchResult }
+  | { kind: "fallback"; reason: string };
+
+/** 裸 SQL 取数所需的上下文（由 fetch() 统一解析后传入，避免重复校验） */
+interface BareSqlContext {
+  query: SupplierQuery;
+  mapping: NonNullable<ReturnType<typeof findFieldMapping>>;
+  supplierId: number;
+  source: string;
+  concurrency: number;
+  maxBareWindowDays: number;
+  bareTimeoutMs: number;
+  retries: number;
+}
+
 /** sql_query 准确率模板适配器（查价量级与报价准确率的权威分母源） */
 export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
   readonly descriptor: McpToolDescriptor = SQL_RATE_ACCURACY_DESCRIPTOR;
@@ -268,9 +575,45 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
     const retries = this.options.retries ?? 1;
     const concurrency = this.options.concurrency ?? SQL_MAX_CONCURRENCY;
     const maxShardDays = this.options.maxShardDays ?? SQL_MAX_SHARD_DAYS;
+    const maxBareWindowDays =
+      this.options.maxBareWindowDays ?? SQL_MAX_BARE_WINDOW_DAYS;
+    const bareTimeoutMs = this.options.bareTimeoutMs ?? SQL_BARE_TIMEOUT_MS;
+    const preferBareSql = this.options.preferBareSql ?? true;
     const { window } = query;
 
     try {
+      // 主路径：裸 SQL 按日聚合。失败（超时 / 504 / 列名漂移 / 解析不出表格）
+      // 时 fall through 到模板路径，两条路径互为冗余，任一条挂掉看板都不空。
+      if (preferBareSql) {
+        const attempt = await this.fetchViaBareSql({
+          query,
+          mapping,
+          supplierId,
+          source,
+          concurrency,
+          maxBareWindowDays,
+          bareTimeoutMs,
+          retries,
+        });
+
+        if (attempt.kind === "success") {
+          return { ok: true, value: attempt.result };
+        }
+
+        // 裸 SQL 明确告知"窗口内没有记录"时不必再走模板：
+        // 两者读的是同一张表，模板只会重复一次昂贵查询得出同样结论。
+        if (attempt.reason.startsWith(EMPTY_RESULT_PREFIX)) {
+          return {
+            ok: false,
+            error: {
+              code: "empty_result",
+              message: `${source} ${attempt.reason.slice(EMPTY_RESULT_PREFIX.length)}`,
+              source,
+            },
+          };
+        }
+      }
+
       const callTemplate = async (
         templateId: number,
         start: ISODate,
@@ -353,26 +696,8 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
       //   其他粒度 → 模板 4 逐桶调用（每桶一次权威汇总）
       const perDay = window.granularity === "day";
 
-      /** 桶日期 → 累计计数 */
-      const buckets = new Map<
-        ISODate,
-        { total: number; accurate: number; problem: number }
-      >();
-
-      const accumulate = (
-        date: ISODate,
-        row: RowCounts,
-      ): void => {
-        const entry = buckets.get(date) ?? {
-          total: 0,
-          accurate: 0,
-          problem: 0,
-        };
-        entry.total += row.total ?? 0;
-        entry.accurate += row.accurate ?? 0;
-        entry.problem += row.problem ?? 0;
-        buckets.set(date, entry);
-      };
+      /** 桶日期 → 累计计数（与裸 SQL 路径共用同一套归桶口径） */
+      const buckets: BucketMap = new Map();
 
       let lastReceivedAt = overview.receivedAt;
 
@@ -386,7 +711,7 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
           if (result.receivedAt > lastReceivedAt) lastReceivedAt = result.receivedAt;
           for (const row of result.rows) {
             if (row.bucketAt === null) continue;
-            accumulate(datePartOf(row.bucketAt), row);
+            accumulateBucket(buckets, datePartOf(row.bucketAt), row);
           }
         }
       } else {
@@ -411,7 +736,9 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
             merged.accurate = (merged.accurate ?? 0) + (row.accurate ?? 0);
             merged.problem = (merged.problem ?? 0) + (row.problem ?? 0);
           }
-          if (merged.total !== null) accumulate(plans[index].start, merged);
+          if (merged.total !== null) {
+            accumulateBucket(buckets, plans[index].start, merged);
+          }
         });
       }
 
@@ -424,47 +751,18 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
         return { ok: false, error };
       }
 
-      // 每个桶拆成"准确 / 不准"两条加权记录，Σweight 恒等于该桶总请求数
+      // 每个桶拆成"准确 / 不准"两条加权记录，Σweight 恒等于该桶总请求数。
+      // 与裸 SQL 路径共用 buildWeightedInputs，保证两条路径的记录形态完全一致，
+      // 上层聚合与趋势组件因此不需要知道数据是从哪条路径来的。
       // 注意：某桶总请求数为 0 时两侧计数都是 0，不会产出记录，
       // 该桶在趋势图上呈现为断点（null）而不是 0——与"准确率无定义"一致。
-      const inputs: UnknownRecord[] = [];
-      const orderedDates = [...buckets.keys()].sort();
-      /** 分片汇总口径的总请求数，用于交叉校验 */
-      let shardTotal = 0;
-      /** 成功拆解为"准确 + 不准"的请求数，用于交叉校验 */
-      let decomposedTotal = 0;
-
-      for (const date of orderedDates) {
-        const entry = buckets.get(date);
-        if (!entry) continue;
-        shardTotal += entry.total;
-
-        const bucketAt = `${date}T00:00:00${SS_DEFAULT_UTC_OFFSET}`;
-
-        // 计数缺失时优先用「总数 - 另一侧」补全，仍缺则该侧不产出记录
-        const accurate =
-          entry.accurate ||
-          (entry.problem ? Math.max(0, entry.total - entry.problem) : 0);
-        const problem =
-          entry.problem ||
-          (entry.accurate ? Math.max(0, entry.total - entry.accurate) : 0);
-        decomposedTotal += accurate + problem;
-
-        if (accurate > 0) {
-          inputs.push({
-            sqlBucketAt: bucketAt,
-            sqlEventWeight: accurate,
-            sqlAccurate: "Y",
-          });
-        }
-        if (problem > 0) {
-          inputs.push({
-            sqlBucketAt: bucketAt,
-            sqlEventWeight: problem,
-            sqlAccurate: "N",
-          });
-        }
-      }
+      const {
+        inputs,
+        /** 分片汇总口径的总请求数，用于交叉校验 */
+        bucketTotal: shardTotal,
+        /** 成功拆解为"准确 + 不准"的请求数，用于交叉校验 */
+        decomposedTotal,
+      } = buildWeightedInputs(buckets);
 
       // 交叉校验：分时段拆解出的请求数必须等于概览模板的权威总数。
       // 源侧的 200 行截断是**静默**的（`共 N 条记录` 同样报 200，无法自证），
@@ -524,6 +822,193 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
             : "network_error";
 
       return { ok: false, error: { code, message, source, cause } };
+    }
+  }
+
+  /**
+   * 裸 SQL 主路径：按日聚合一次取回整个窗口。
+   *
+   * 为什么它是主路径而不是备选：模板路径要发 1 + ⌈天数/7⌉ 次调用
+   * （30 天窗口 = 6 次，实测约 2.5s），且受 200 行静默截断约束；
+   * 裸 SQL 一次 `GROUP BY 日期` 只回"天数"行，实测 27ms，
+   * 窗口可以放到 31 天而不触碰任何截断阈值。
+   *
+   * 返回 `fallback` 而非抛错：换路径是正常控制流，不是故障。
+   * 唯一例外是"窗口内确实零行"，用 EMPTY_RESULT_PREFIX 标记，
+   * 让 fetch() 短路成 empty_result（模板读同一张表，重查只会得出同样结论）。
+   */
+  private async fetchViaBareSql(ctx: BareSqlContext): Promise<BareSqlAttempt> {
+    const { query, mapping, supplierId, source } = ctx;
+    const { window } = query;
+
+    try {
+      // 窗口超过单日上限时分片并发：每片仍是"按日聚合"，行数 = 天数，
+      // 因此分片只为压慢查询，不为躲截断（裸 SQL 不受 200 行限制）。
+      const span = windowDays({
+        ...window,
+        granularity: "day",
+        preset: "custom",
+      });
+      const ranges =
+        span > ctx.maxBareWindowDays
+          ? buildShardRanges(window, ctx.maxBareWindowDays)
+          : [{ start: window.start, end: window.end }];
+
+      if (ranges.length === 0) {
+        return {
+          kind: "fallback",
+          reason: `${source} 裸 SQL 无法为窗口 ${window.start}~${window.end} 生成分片`,
+        };
+      }
+
+      const runRange = async (range: {
+        start: ISODate;
+        end: ISODate;
+      }): Promise<{ table: DailyAggregateTable; receivedAt: string }> => {
+        const sql = buildDailyAggregateSql(
+          supplierId,
+          range.start,
+          range.end,
+        );
+        if (sql === null) {
+          throw new Error(
+            `裸 SQL 参数校验失败（supplierId=${supplierId}, ${range.start}~${range.end}）`,
+          );
+        }
+
+        const payload = await callMcpTool(
+          {
+            // 换 tool 不换 sourceId：溯源附录与口径版本检测仍按 sql_rate_accuracy 采信
+            tool: SQL_BARE_DESCRIPTOR,
+            query,
+            timeoutMs: ctx.bareTimeoutMs,
+            retries: ctx.retries,
+            params: {
+              ...(query.extraFilters ?? {}),
+              sql,
+              // chart:"none" 关闭网关图表渲染，只回表格文本
+              chart: "none",
+            },
+          },
+          {
+            endpoint: this.options.endpoint,
+            transport: this.options.transport,
+          },
+        );
+
+        const parsed = parseDailyAggregateRows(payload.raw);
+        if (!parsed.ok) throw new Error(parsed.error.message);
+
+        return { table: parsed.value, receivedAt: payload.receivedAt };
+      };
+
+      const results = await mapWithConcurrency(
+        ranges,
+        ctx.concurrency,
+        runRange,
+      );
+
+      const buckets: BucketMap = new Map();
+      let lastReceivedAt = results[0].receivedAt;
+      let truncated = false;
+      let sawDateColumn = false;
+
+      for (const result of results) {
+        if (result.receivedAt > lastReceivedAt) {
+          lastReceivedAt = result.receivedAt;
+        }
+
+        const { table } = result;
+        if (table.hasDateColumn) sawDateColumn = true;
+
+        // 源声明的行数多于实际解析行数 ⇒ 疑似截断。裸 SQL 按日聚合理论上
+        // 不会触达阈值，但源侧阈值可能下调，所以仍然自证一次。
+        if (
+          table.declaredRowCount !== null &&
+          table.declaredRowCount > table.rows.length
+        ) {
+          truncated = true;
+        }
+
+        for (const row of table.rows) {
+          accumulateBucket(buckets, row.date, row);
+        }
+      }
+
+      if (buckets.size === 0) {
+        // 没有日期列的零行 = 契约漂移（源改了列名或返回了别的表），
+        // 必须回退模板路径，否则会把"解析不到"静默呈现成"供应商没流量"。
+        if (!sawDateColumn) {
+          return {
+            kind: "fallback",
+            reason:
+              `${source} 裸 SQL 返回的表格里没有日期列` +
+              `（期望 ${DAILY_COL.date.join(" / ")}），疑似源侧契约漂移`,
+          };
+        }
+
+        return {
+          kind: "fallback",
+          reason: `${EMPTY_RESULT_PREFIX}窗口 ${window.start}~${window.end} 内该供应商没有任何验价回源请求记录`,
+        };
+      }
+
+      const { inputs, bucketTotal, decomposedTotal } =
+        buildWeightedInputs(buckets);
+
+      if (inputs.length === 0) {
+        return {
+          kind: "fallback",
+          reason: `${source} 裸 SQL 解析出的 ${bucketTotal} 条请求无法拆解为准确/不准计数`,
+        };
+      }
+
+      const origin = createRealOrigin(source, lastReceivedAt);
+
+      const normalized = normalizeRecords(inputs, {
+        mapping,
+        supplierCode: query.supplierCode,
+        timezone: window.timezone ?? "Asia/Shanghai",
+        origin,
+        windowStart: window.start,
+        windowEnd: window.end,
+      });
+
+      // 自洽校验：拆解出的"准确 + 不准"必须等于各桶总请求数。
+      // 不一致意味着源只给了部分计数（例如只有 accurate 没有 problem 且 total 也对不上），
+      // 判 degraded 并显式告警，绝不静默按残缺数据算准确率。
+      const inconsistent = !truncated && decomposedTotal !== bucketTotal;
+      const degraded = truncated || inconsistent;
+
+      const result: SourceFetchResult = {
+        tool: { ...SQL_BARE_DESCRIPTOR, available: true },
+        status: degraded ? "degraded" : "ok",
+        records: normalized.records,
+        stats: normalized.stats,
+        origin,
+        ...(degraded
+          ? {
+              error: {
+                code: "invalid_payload",
+                message: truncated
+                  ? `${source} 裸 SQL 返回的行数少于源声明的行数，疑似命中源侧行数截断；` +
+                    `已按可取回的 ${buckets.size} 个日桶展示，趋势可能存在缺口`
+                  : `${source} 裸 SQL 拆解出的请求数（${decomposedTotal}）` +
+                    `与各桶总请求数（${bucketTotal}）不一致，疑似源侧计数缺列；` +
+                    `已按可取回数据展示，准确率可能存在偏差`,
+                source,
+              } satisfies AdapterError,
+            }
+          : {}),
+      };
+
+      return { kind: "success", result };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      return {
+        kind: "fallback",
+        reason: `${source} 裸 SQL 路径失败（${message}），回退到模板路径`,
+      };
     }
   }
 }

@@ -48,6 +48,15 @@ export interface MarkdownTable {
   declaredRowCount: number | null;
   /** 框定文案 `查询结果（N 行…）` 声明的行数；无法解析时为 null */
   headerRowCount: number | null;
+  /**
+   * 列数与表头不一致而被**丢弃**的行数。
+   *
+   * 为什么丢弃而不是补空：源列里存在未预期的分隔符（实测 `rate_record`
+   * 这类 JSON 文本含 `|`）时，多切出的单元格会让整行**右移错位**，
+   * 于是"总请求数"读到的是别的列的值——静默错账比缺一行危险得多。
+   * 调用方据此判 degraded 并告警，绝不当作"该桶没有数据"。
+   */
+  mismatchedRowCount: number;
 }
 
 /** 判断是否表格行：以 `|` 开头（允许前置空格） */
@@ -63,12 +72,23 @@ function isSeparatorLine(cells: string[]): boolean {
   );
 }
 
-/** 拆分一行表格：去掉首尾管道符后按 `|` 切分 */
+/**
+ * 拆分一行表格：去掉首尾管道符后按 `|` 切分，**保留转义的 `\|`**。
+ *
+ * 为什么不能直接 `split("|")`：源会把单元格内容里的管道符转义成 `\|`
+ * （实测 `rate_record` 列含 `Hotel: NoAvailableRoom \| RatePlan:…`），
+ * 裸 split 会把它当成分隔符，多切一个单元格 ⇒ 整行右移错位，
+ * 后面的数值列全部读到错的值。
+ *
+ * 实现：用负向后顾断言切分（`(?<!\\)\|`），再把 `\|` 还原为 `|`。
+ */
 function splitRow(line: string): string[] {
   const trimmed = line.trim();
-  // 去掉首尾的管道符，避免切出两个空字符串
-  const body = trimmed.replace(/^\|/, "").replace(/\|$/, "");
-  return body.split("|").map((cell) => cell.trim());
+  // 去掉首尾的管道符，避免切出两个空字符串（尾部的转义管道不算分隔符）
+  const body = trimmed.replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  return body
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/\\\|/g, "|").trim());
 }
 
 /** 从框定文案里解析声明行数（`共 12 条记录`） */
@@ -141,14 +161,25 @@ export function parseMarkdownTable(text: unknown): Result<MarkdownTable> {
   const dataStart = isSeparatorLine(splitRow(bodyLines[0])) ? 1 : 0;
   const dataLines = bodyLines.slice(dataStart);
 
-  const rows: UnknownRecord[] = dataLines.map((line) => {
+  const rows: UnknownRecord[] = [];
+  let mismatchedRowCount = 0;
+
+  for (const line of dataLines) {
     const cells = splitRow(line);
+
+    // 列数对不上 ⇒ 该行内容含未预期的分隔符，整行右移错位。
+    // 丢弃并计数，交由调用方判 degraded；补空只会把错账藏起来。
+    if (cells.length !== headers.length) {
+      mismatchedRowCount += 1;
+      continue;
+    }
+
     const row: UnknownRecord = {};
     headers.forEach((header, index) => {
-      row[header] = cells[index] ?? "";
+      row[header] = cells[index];
     });
-    return row;
-  });
+    rows.push(row);
+  }
 
   return {
     ok: true,
@@ -157,6 +188,7 @@ export function parseMarkdownTable(text: unknown): Result<MarkdownTable> {
       rows,
       declaredRowCount: readDeclaredCount(lines),
       headerRowCount: readHeaderCount(lines),
+      mismatchedRowCount,
     },
   };
 }
@@ -193,6 +225,14 @@ export function readNumericCell(value: unknown): number | null {
  * 实测 sql_query 的 `log_time` 已是 Asia/Shanghai 墙上时间
  * （max(log_time) ≈ NOW()，与 UTC_TIMESTAMP() 差 8 小时），故直接补 `+08:00`。
  *
+ * 为什么正则允许非补零：实测同一网关的时间列存在**三种**形态——
+ * `2026-11-23 00:18:07`（补零）、`2026-11-23 0:18:07`（小时非补零）、
+ * `2026-12-15 0:00:00`（时分秒均非补零）。若正则要求 `\d{2}`，
+ * 非补零行会**静默解析成 null**，趋势图上表现为凭空断点，
+ * 而不是报错——这类缺陷最难排查。输出统一补零，保证归一化日期格式一致。
+ *
+ * 若源已自带时区偏移（`…Z` 或 `+08:00`），保留源值，不做二次补偏移。
+ *
  * 返回带偏移的 ISO 字符串；无法解析时返回 null。
  */
 export function readDateTimeCell(
@@ -203,21 +243,51 @@ export function readDateTimeCell(
   const trimmed = value.trim();
   if (trimmed === "" || NULL_TOKENS.has(trimmed.toLowerCase())) return null;
 
+  // 已带时区偏移的源值（Polar 混用 `…Z` 与 `+08:00`）：直接归一化后返回，
+  // 再补一次偏移会得到 `2026-11-23T00:18:07+08:00+08:00` 这种非法串
+  const withZone =
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.exec(
+      trimmed,
+    );
+  if (withZone) {
+    const [, y, mo, d, h, mi, s = "0", zone] = withZone;
+    return `${y}-${pad2(mo)}-${pad2(d)}T${pad2(h)}:${pad2(mi)}:${pad2(s)}${normalizeZone(zone)}`;
+  }
+
   const match =
-    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(trimmed);
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/.exec(
+      trimmed,
+    );
   if (!match) return null;
 
   const [, year, month, day, hour, minute, second = "00"] = match;
-  return `${year}-${month}-${day}T${hour}:${minute}:${second}${utcOffset}`;
+  return `${year}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}${utcOffset}`;
 }
 
-/** 纯日期单元格（`yyyy-MM-dd`），补零点与时区偏移后交给 normalizeDate */
+/** 补零到两位：`0` → `00`，`12` → `12`（非数字原样返回，交由上层判 null） */
+function pad2(value: string): string {
+  return /^\d{1,2}$/.test(value) ? value.padStart(2, "0") : value;
+}
+
+/** 归一时区偏移写法：`Z` 保留，`+0800` 补成 `+08:00` */
+function normalizeZone(zone: string): string {
+  if (zone === "Z") return "Z";
+  if (zone.includes(":")) return zone;
+  return `${zone.slice(0, 3)}:${zone.slice(3)}`;
+}
+
+/**
+ * 纯日期单元格（`yyyy-MM-dd`），补零点与时区偏移后交给 normalizeDate。
+ *
+ * 与 `readDateTimeCell` 同样允许非补零（实测有 `2026-11-23`、`2026-12-3`
+ * 混排），否则按日聚合的分片键会静默丢失。
+ */
 export function readDateCell(
   value: unknown,
   utcOffset: string,
 ): string | null {
   if (typeof value !== "string") return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value.trim());
   if (!match) return readDateTimeCell(value, utcOffset);
-  return `${match[1]}-${match[2]}-${match[3]}T00:00:00${utcOffset}`;
+  return `${match[1]}-${pad2(match[2])}-${pad2(match[3])}T00:00:00${utcOffset}`;
 }

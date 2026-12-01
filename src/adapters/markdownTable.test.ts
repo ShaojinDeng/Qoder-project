@@ -105,6 +105,48 @@ describe("parseMarkdownTable", () => {
     if (!result.ok) return;
     expect(result.value.rows).toHaveLength(1);
   });
+
+  it("列数不匹配的行被丢弃并计入 mismatchedRowCount（不得静默错位）", () => {
+    const text = [
+      "| 时间段 | 总请求数 | 准确数 |",
+      "| --- | --- | --- |",
+      "| 2026-11-23 00:00:00 | 100 | 80 |",
+      "| 2026-11-23 01:00:00 | 150 | 120 | 30 | 40 |",
+      "| 2026-11-23 02:00:00 | 200 | 160 |",
+    ].join("\n");
+
+    const result = parseMarkdownTable(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    // 错位行被丢弃，而不是把 "30" 补到不存在的表头上
+    expect(result.value.rows).toHaveLength(2);
+    expect(result.value.mismatchedRowCount).toBe(1);
+    expect(result.value.rows.map((r) => r["总请求数"])).toEqual([
+      "100",
+      "200",
+    ]);
+  });
+
+  it("转义管道 \\| 不被当成分隔符（rate_record 实测形态）", () => {
+    const text = [
+      "| issue_id | 描述 | 总请求数 |",
+      "| --- | --- | --- |",
+      "| 2003 | Hotel: NoAvailableRoom \\| RatePlan: Closed | 12 |",
+    ].join("\n");
+
+    const result = parseMarkdownTable(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.value.rows).toHaveLength(1);
+    expect(result.value.mismatchedRowCount).toBe(0);
+    // 转义已还原为字面量 `|`，且数值列没有右移错位
+    expect(result.value.rows[0]["描述"]).toBe(
+      "Hotel: NoAvailableRoom | RatePlan: Closed",
+    );
+    expect(result.value.rows[0]["总请求数"]).toBe("12");
+  });
 });
 
 describe("readNumericCell", () => {
@@ -175,6 +217,30 @@ describe("readDateTimeCell", () => {
     );
   });
 
+  it("非补零的时间列仍可解析（实测 2026-11-23 0:18:07）", () => {
+    expect(readDateTimeCell("2026-11-23 0:18:07", "+08:00")).toBe(
+      "2026-11-23T00:18:07+08:00",
+    );
+    expect(readDateTimeCell("2026-12-15 0:00:00", "+08:00")).toBe(
+      "2026-12-15T00:00:00+08:00",
+    );
+    expect(readDateTimeCell("2026-11-23 9:5:3", "+08:00")).toBe(
+      "2026-11-23T09:05:03+08:00",
+    );
+  });
+
+  it("源已带时区偏移时保留源值，不重复补偏移", () => {
+    expect(readDateTimeCell("2026-11-23 00:18:07Z", "+08:00")).toBe(
+      "2026-11-23T00:18:07Z",
+    );
+    expect(readDateTimeCell("2026-11-23 00:18:07+08:00", "+00:00")).toBe(
+      "2026-11-23T00:18:07+08:00",
+    );
+    expect(readDateTimeCell("2026-11-23 0:18:07+0800", "+00:00")).toBe(
+      "2026-11-23T00:18:07+08:00",
+    );
+  });
+
   it("畸形值返回 null", () => {
     expect(readDateTimeCell("not-a-date", "+08:00")).toBeNull();
     expect(readDateTimeCell("2026/11/23", "+08:00")).toBeNull();
@@ -192,6 +258,15 @@ describe("readDateCell", () => {
   it("纯日期补零点与时区", () => {
     expect(readDateCell("2026-11-23", "+08:00")).toBe(
       "2026-11-23T00:00:00+08:00",
+    );
+  });
+
+  it("非补零日期仍可解析", () => {
+    expect(readDateCell("2026-12-3", "+08:00")).toBe(
+      "2026-12-03T00:00:00+08:00",
+    );
+    expect(readDateCell("2026-1-2", "+08:00")).toBe(
+      "2026-01-02T00:00:00+08:00",
     );
   });
 
