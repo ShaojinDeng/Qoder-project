@@ -163,10 +163,9 @@ describe("mock 适配器：不同供应商编码返回差异化演示数据", ()
     expect(state.isEmpty).toBe(true);
     expect(state.status).not.toBe("error");
     expect(state.snapshot).toBeUndefined();
-    // 未接线源是降级信号，必须仍然显式可见
-    expect(
-      state.errors.some((error) => error.code === "adapter_unavailable"),
-    ).toBe(true);
+    // 未接线源是降级信号，已从 errors 中过滤；mock_local 返回 empty_result 是业务空态
+    expect(state.errors.map((e) => e.code)).toEqual(["empty_result"]);
+    expect(state.status).toBe("success");
   });
 
   it("真实源硬故障不得被粉饰成空结果", async () => {
@@ -215,11 +214,11 @@ describe("mock 适配器：不同供应商编码返回差异化演示数据", ()
     });
 
     expect(state.snapshot).toBeDefined();
-    // Qwen 未接线 -> 只有 mock_local 命中，整体降级为 partial
+    // Qwen 未接线 -> 只有 mock_local 命中，adapter_unavailable 已过滤
     expect(state.sources.join("，")).toContain("mock_local");
     expect(state.sources.join("，")).not.toContain("qwen_hotel_search");
     expect(state.sources.join("，")).not.toContain("failed");
-    expect(state.status).toBe("partial");
+    expect(state.status).toBe("success");
   });
 
   it("演示目录里的每个非空供应商都能取到记录", async () => {
@@ -481,11 +480,8 @@ describe("降级横幅：失败源清单", () => {
 
     const summary = formatFailedSources(state.errors);
 
-    // 当前期 + 对比期各失败一次 → 归并为 2 条（两个未接线 Qwen 源），而非 4 条
-    expect(summary).toEqual([
-      "qwen_hotel_search（adapter_unavailable） ×2",
-      "qwen_hotel_order（adapter_unavailable） ×2",
-    ]);
+    // adapter_unavailable 已从 errors 过滤，无真实故障
+    expect(summary).toEqual([]);
   });
 
   it("非环比模式不追加次数标注", async () => {
@@ -495,10 +491,8 @@ describe("降级横幅：失败源清单", () => {
       generatedAt: GENERATED_AT,
     });
 
-    expect(formatFailedSources(state.errors)).toEqual([
-      "qwen_hotel_search（adapter_unavailable）",
-      "qwen_hotel_order（adapter_unavailable）",
-    ]);
+    // adapter_unavailable 已从 errors 过滤，无真实故障
+    expect(formatFailedSources(state.errors)).toEqual([]);
   });
 });
 

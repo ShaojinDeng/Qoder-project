@@ -152,15 +152,11 @@ export async function loadSupplierSnapshot(
   ]);
 
   // 对比期失败不影响当前期展示：只记错误，不让整次查询失败
+  // 过滤掉未配置源的降级信号（adapter_unavailable），不把它们当作真实故障报警
   const errors: AdapterError[] = dataset.sources
-    .map((source) => source.error)
-    .filter((error): error is AdapterError => Boolean(error));
-
-  const previousErrors: AdapterError[] = previousDataset
-    ? previousDataset.sources
-        .map((source) => source.error)
-        .filter((error): error is AdapterError => Boolean(error))
-    : [];
+    .filter((source) => source.error !== undefined)
+    .map((source) => source.error!)
+    .filter((error) => !DEGRADATION_ONLY_CODES.includes(error.code));
 
   const okSources = dataset.sources.filter((s) => s.status !== "failed");
 
@@ -194,12 +190,13 @@ export async function loadSupplierSnapshot(
     ...(previousDataset ? { previousDataset } : {}),
   });
 
-  const hasFailures = errors.length > 0 || previousErrors.length > 0;
+  // 只有当前期错误才影响状态判定；对比期失败只让对比值显示"—"
+  const hasFailures = errors.length > 0;
 
   return {
     status: hasFailures ? "partial" : "success",
     snapshot,
-    errors: [...errors, ...previousErrors],
+    errors,
     sources,
     isEmpty: dataset.records.length === 0,
     executedQuery: query,
