@@ -1,6 +1,6 @@
 # 交接文档 — 供应商指标看板与体检工具
 
-更新时间：2026-12-02 ｜ 分支 `main` ｜ 最新提交 `e41cb1d`
+更新时间：2026-12-03 ｜ 分支 `main` ｜ 最新提交 `af620b7`
 权威规范见 `SPEC.md`。本文只保留"接手需要立刻知道的事"，不复述代码与规范细节。
 
 ---
@@ -29,7 +29,8 @@
 
 提交里程碑：`0db0900` 基线 -> `4a42747` sql_query 源 + 覆盖率打分
 -> `53a307d` 测试与真实模式验证 -> `b0c6822` 裸 SQL 趋势 + 解析器加固
--> `e41cb1d` 降级信号不再当故障报警（当前 HEAD）。
+-> `e41cb1d` 降级信号不再当故障报警 -> `af620b7` 交接文档重写
+-> （当前未提交）展示分组重构：技术指标 80% / 业务表现 20%，口径版本 `2026.12.1`。
 
 ### 2.1 已接通数据源
 
@@ -53,16 +54,28 @@
 
 ### 2.2 指标接通清单（真实模式）
 
-| 指标                          | 源                  | 说明                                       |
-| ----------------------------- | ------------------- | ------------------------------------------ |
-| `search_request_count`        | `sql_rate_accuracy` | 验价回源样本的请求分母，`scored: false`    |
-| `search_accuracy_rate`        | `sql_rate_accuracy` | `issue_id = 0` 判定准确，计入 quality 打分 |
-| 趋势日序列                    | `sql_rate_accuracy` | 查价量级 + 准确率两条日序列                |
-| `inaccuracy_event_count`      | `ss_error_session`  | `scored: false`                            |
-| `supplier_side_fail_share`    | `ss_error_session`  | `scored: false`                            |
-| `pending_investigation_share` | `ss_error_session`  | `scored: false`，当前结构性为 0%           |
+| 指标                          | 源                  | 说明                                                         |
+| ----------------------------- | ------------------- | ------------------------------------------------------------ |
+| `search_request_count`        | `sql_rate_accuracy` | 验价回源样本的请求分母，`scored: false`                      |
+| `search_accuracy_rate`        | `sql_rate_accuracy` | `issue_id = 0` 判定准确，计入 quality 打分                   |
+| `search_fail_rate`            | `sql_rate_accuracy` | 与准确率同源互补（和恒为 100%），`scored: false`，不重复扣分 |
+| 趋势日序列                    | `sql_rate_accuracy` | 查价量级 + 准确率两条日序列                                  |
+| `inaccuracy_event_count`      | `ss_error_session`  | `scored: false`                                              |
+| `supplier_side_fail_share`    | `ss_error_session`  | `scored: false`                                              |
+| `pending_investigation_share` | `ss_error_session`  | `scored: false`，当前结构性为 0%                             |
 
-仍为 `null` + `no_data`（无可靠数据源，**禁止用 `0` 兜底**）：`valid_availability_rate`、
+展示分组（2026.12.1 起，见 SPEC.md 第 4.0 节）：看板与报告的 KPI 按
+`METRIC_GROUPS` 分**技术指标（80%）/ 业务表现（20%）**两组呈现（四处同口径：
+看板 / 报告预览 / Markdown / PDF 打印）；**五维打分权重不变**，
+`GROUP_META.displayWeight` 只是展示叙事，不得进 scoring。
+
+新增占位指标（数据源未接线，按 `no_data` 呈现，**禁止用 `0` 兜底**）：
+`cache_hit_rate`（依赖 `cache_stat` kind，实测 dws 表无数据）、
+`ttv_total_amount`（双确认口径，周期×币种×版本三要素）、`order_count`、
+`los_avg_nights`、`leadtime_avg_days`（四个均依赖 `order_request` kind，
+等 qwen 订单 MCP 接线后在 `METRIC_EXTRACTORS` 里替换占位提取器即可接真数）。
+
+仍为 `null` + `no_data`（无可靠数据源）：`valid_availability_rate`、
 `price_verify_match_rate`、`order_request_rate`、`order_success_rate`、
 `end_to_end_conversion_rate`、`p95_response_ms`。
 即真实模式下 performance 与 conversion 两个维度全空，需要第 3 个源才能补齐。
@@ -172,25 +185,22 @@
 - Qwen MCP（`VITE_MCP_QWEN_ENDPOINT`）与后端 API（`VITE_BACKEND_API_BASE`）仍是占位，未接线。
 - 构建产物单 chunk >500kB，后续可对 ECharts 做 `manualChunks` 拆分。
 
-## 6. 明日开局第一步（Next Action）
+## 6. 当前开局状态（Next Action）
 
-**第一动作：浏览器端到端验证真实数据。** 起 `npm run dev`（端口 5180，需提权），
-在页面上查供应商 `1589`，逐项核对：
+**浏览器端到端验证已完成（2026-12-03）**：真实模式查供应商 1589（11-30~12-02，3 天），
+双源命中（ss_error_session + sql_rate_accuracy）：请求 362 / 准确率 92.0% / 不准事件 29，
+趋势日序列自洽无断点；健康度 24.9 分、覆盖率文案明确标注 1/5 维度低置信；
+错误分布 label 来自字典；无 CORS/MCP 报错、无 adapter_unavailable 误报。
+展示分组重构后的回归基准：技术指标组出现查价失败率（≈准确率补数），
+业务表现组 6 卡全 `—`，健康度总分与改造前一致。
 
-1. 首屏 KPI 出现真实查价请求量与报价准确率（2026-11-23~24 窗口的探查基准值：
-   请求数 446、准确数 367、问题数 79、准确率 82.29%）；
-2. 切换时间窗口 / 环比 / 趋势粒度（日、周）后趋势图序列随之变化，无凭空断点；
-3. 健康度显示低置信覆盖率说明，且总分不因单一维度塌成 0；
-4. 错误分布仍是 `ss_error_session` 的真实不准事件，label 来自 `am_channel_issue_dict`；
-5. 无 CORS 与 MCP 协议报错；降级横幅不再出现 `adapter_unavailable`。
-
-同时回归：演示模式（`VITE_DEMO_MODE=true`）与空状态供应商 `HTL-9009` 未被破坏。
-
-**验证通过后的后续队列（按序）：**
+**后续队列（按序）：**
 
 1. 接线 `sql_issue_distribution`（裸 SQL `GROUP BY issue_id` + Polar 字典 label），
    作为 `ss_error_session` 的**互斥**替代源。
-2. 开启下一个 MCP 接口的只读探查（目标是补齐 performance / conversion 两个全空维度）。
+2. 开启下一个 MCP 接口的只读探查：优先 qwen 订单域（目标是把业务表现组
+   从占位转真数：TTV / 订单数 / LOS / Lead Time 共用 `order_request` 明细），
+   其次是缓存监控表（`cache_stat`）与 P95 耗时的真实供应商侧口径。
 3. 更新 `SPEC.md` 第 9.2 节进度记录（目前只写到 ss_tool 接线，未记 sql_query 与覆盖率打分）。
 
 ## 7. `ss_tool` 只读能力盘点

@@ -12,11 +12,13 @@ import {
 import type { LucideIcon } from "lucide-react";
 import type {
   HealthReportModel,
+  MetricGroup,
   MetricId,
   SupplierMetricSnapshot,
   SummaryPoint,
   TrendSeriesModel,
 } from "@/types";
+import { GROUP_META } from "@/adapters";
 import { DemoDataTag } from "@/components/common/DemoDataTag";
 import { KpiCard } from "@/components/kpi/KpiCard";
 import { FunnelChart } from "@/components/charts/FunnelChart";
@@ -43,6 +45,9 @@ import { GRANULARITY_LABELS, PRESET_LABELS, windowLabel } from "@/utils/time";
  * - 趋势图的两种视图切换只是对 snapshot.trends 做数组筛选，不重算序列；
  * - 卡点阶段由 utils/aggregate.findFunnelBottleneck 计算后传入图表高亮。
  */
+
+/** KPI 展示分组的固定渲染顺序（技术指标在前） */
+const KPI_GROUP_ORDER: MetricGroup[] = ["technical", "business"];
 
 /** 趋势视图的两种固定模式：量级 vs 质量/性能 */
 const TREND_VIEWS: {
@@ -105,13 +110,37 @@ export function DashboardView({
     <div className={`space-y-4 ${className ?? ""}`.trim()}>
       <HealthOverview snapshot={snapshot} report={report} />
 
-      <section aria-labelledby="kpi-heading">
-        <SectionHeading id="kpi-heading" icon={Gauge} title="核心 KPI 指标" />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-          {snapshot.kpiCards.map((card) => (
-            <KpiCard key={card.metric.id} card={card} />
-          ))}
-        </div>
+      <section aria-labelledby="kpi-heading" className="space-y-3">
+        <SectionHeading
+          id="kpi-heading"
+          icon={Gauge}
+          title="核心 KPI 指标"
+          hint="80/20 为展示分组口径；综合健康度仍按五维权重计算"
+        />
+        {/* 只按快照盖章的 group 筛选，分组与排序不在组件里重算 */}
+        {KPI_GROUP_ORDER.map((group) => {
+          const meta = GROUP_META[group];
+          const cards = snapshot.kpiCards.filter(
+            (card) => card.group === group,
+          );
+          if (cards.length === 0) return null;
+
+          return (
+            <div key={group}>
+              <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 text-xs font-semibold text-text-muted">
+                {meta.label}
+                <span className="font-normal text-[11px] text-text-subtle">
+                  {meta.hint}
+                </span>
+              </h3>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+                {cards.map((card) => (
+                  <KpiCard key={card.metric.id} card={card} />
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </section>
 
       <div className="grid gap-4 xl:grid-cols-2">
@@ -356,7 +385,8 @@ function HealthOverview({
       </div>
 
       {/* 数据源分批接入期间，总分只覆盖部分维度：必须与得分同时告知覆盖范围 */}
-      {healthScore.coverage.scoredDomains < healthScore.coverage.totalDomains ? (
+      {healthScore.coverage.scoredDomains <
+      healthScore.coverage.totalDomains ? (
         <div className="border-t border-border bg-surface-muted px-4 py-2.5">
           <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-text-muted">
             <Info

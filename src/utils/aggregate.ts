@@ -160,6 +160,7 @@ export const RECORD_KIND_ORDER: NormalizedRecordKind[] = [
   "price_verify",
   "order_request",
   "failure_event",
+  "cache_stat",
 ];
 
 /** 把 kind 数组转成覆盖集 */
@@ -178,6 +179,7 @@ export function toCoverage(
  */
 export const METRIC_REQUIRED_KINDS: Record<MetricId, NormalizedRecordKind[]> = {
   search_accuracy_rate: ["search_request"],
+  search_fail_rate: ["search_request"],
   inaccuracy_event_count: ["failure_event"],
   search_request_count: ["search_request"],
   valid_availability_rate: ["search_request"],
@@ -185,7 +187,13 @@ export const METRIC_REQUIRED_KINDS: Record<MetricId, NormalizedRecordKind[]> = {
   order_request_rate: ["price_verify", "order_request"],
   order_success_rate: ["order_request"],
   end_to_end_conversion_rate: ["search_request", "order_request"],
+  // 业务表现占位：依赖订单明细，无已接通源产出 order_request 时自然 no_data
+  ttv_total_amount: ["order_request"],
+  order_count: ["order_request"],
+  los_avg_nights: ["order_request"],
+  leadtime_avg_days: ["order_request"],
   p95_response_ms: ["search_request"],
+  cache_hit_rate: ["cache_stat"],
   supplier_side_fail_share: ["failure_event"],
   pending_investigation_share: ["failure_event"],
 };
@@ -235,18 +243,14 @@ const METRIC_REQUIRED_FIELDS: Partial<
     { kind: NormalizedRecordKind; dimension?: string; field?: string }[]
   >
 > = {
-  search_accuracy_rate: [
-    { kind: "search_request", dimension: "accurate" },
-  ],
+  search_accuracy_rate: [{ kind: "search_request", dimension: "accurate" }],
   valid_availability_rate: [
     { kind: "search_request", dimension: "hasAvailability" },
   ],
   price_verify_match_rate: [{ kind: "price_verify", dimension: "matched" }],
   order_request_rate: [{ kind: "price_verify", dimension: "matched" }],
   order_success_rate: [{ kind: "order_request", dimension: "success" }],
-  end_to_end_conversion_rate: [
-    { kind: "order_request", dimension: "success" },
-  ],
+  end_to_end_conversion_rate: [{ kind: "order_request", dimension: "success" }],
   p95_response_ms: [{ kind: "search_request", field: "ms" }],
 };
 
@@ -286,7 +290,8 @@ export function missingFieldReason(
       }
     } else if (requirement.field) {
       const present = kindRecords.some(
-        (r) => r.fields[requirement.field as keyof typeof r.fields] !== undefined,
+        (r) =>
+          r.fields[requirement.field as keyof typeof r.fields] !== undefined,
       );
       if (!present) {
         missing.push(FIELD_LABELS[requirement.field] ?? requirement.field);
@@ -306,6 +311,12 @@ export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
     // 源侧一行是聚合计数 ⇒ 按权重求和（Σweight = 总请求数），
     // 且源不带 accurate 维度时记 null，不退化成 0%
     return dimensionRate(searches, "accurate", "Y");
+  },
+
+  // 与报价准确率同源同分母的互补展示位：分子换成不准桶（accurate = N）
+  search_fail_rate: (records) => {
+    const searches = byKind(records, "search_request");
+    return dimensionRate(searches, "accurate", "N");
   },
 
   inaccuracy_event_count: (records) => {
@@ -379,6 +390,16 @@ export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
       sampleSize: samples.length || null,
     };
   },
+
+  // 缓存命中率：等待缓存监控表（dws_hotel_monitor_search_csh_r_i）接线。
+  // 占位提取器恒 null，配合 required kind（cache_stat）未覆盖双保险保证 no_data。
+  cache_hit_rate: () => ({ value: null, sampleSize: null }),
+
+  // ---------- 业务表现（等待 qwen 订单 MCP 接线，占位提取器恒 null） ----------
+  ttv_total_amount: () => ({ value: null, sampleSize: null }),
+  order_count: () => ({ value: null, sampleSize: null }),
+  los_avg_nights: () => ({ value: null, sampleSize: null }),
+  leadtime_avg_days: () => ({ value: null, sampleSize: null }),
 
   // ---------- service / risk 归属结构 ----------
   supplier_side_fail_share: (records) =>

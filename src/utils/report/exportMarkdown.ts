@@ -12,7 +12,7 @@ import type {
   ReportSectionUnion,
   TrendSeriesModel,
 } from "@/types";
-import { DEMO_DATA_TAG, DEMO_WATERMARK_TEXT } from "@/adapters";
+import { DEMO_DATA_TAG, DEMO_WATERMARK_TEXT, GROUP_META } from "@/adapters";
 import {
   GRANULARITY_LABELS,
   PRESET_LABELS,
@@ -300,13 +300,13 @@ function renderHealthScore(
 function renderKpiCards(cards: KpiCardModel[]): string[] {
   const lines: string[] = [];
 
-  lines.push("| 指标 | 当前值 | 环比 | 样本量 | 状态 |");
-  lines.push("| --- | ---: | ---: | ---: | --- |");
+  lines.push("| 分组 | 指标 | 当前值 | 环比 | 样本量 | 状态 |");
+  lines.push("| --- | --- | ---: | ---: | ---: | --- |");
 
   for (const card of [...cards].sort((a, b) => a.order - b.order)) {
     const { metric } = card;
     lines.push(
-      `| ${card.title} | ${metric.displayValue} | ${metric.comparison ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）` : NO_DATA_TEXT} | ${metric.sampleSize ?? NO_DATA_TEXT} | ${HEALTH_LABELS[metric.status]} |`,
+      `| ${GROUP_META[card.group].label} ${GROUP_META[card.group].displayWeightLabel} | ${card.title} | ${metric.displayValue} | ${metric.comparison ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）` : NO_DATA_TEXT} | ${metric.sampleSize ?? NO_DATA_TEXT} | ${HEALTH_LABELS[metric.status]} |`,
     );
   }
 

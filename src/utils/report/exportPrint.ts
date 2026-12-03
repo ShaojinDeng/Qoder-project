@@ -1,10 +1,11 @@
 import type {
   HealthReportModel,
+  MetricGroup,
   ReportExportOptions,
   ReportExportResult,
   ReportSectionUnion,
 } from "@/types";
-import { DEMO_DATA_TAG, DEMO_WATERMARK_TEXT } from "@/adapters";
+import { DEMO_DATA_TAG, DEMO_WATERMARK_TEXT, GROUP_META } from "@/adapters";
 import {
   GRANULARITY_LABELS,
   PRESET_LABELS,
@@ -368,21 +369,34 @@ function renderPrintBody(
       const { cards, metricTable } = section.payload;
       const lines: string[] = [];
 
-      lines.push('<table class="data avoid-break">');
-      lines.push(
-        '<thead><tr><th>指标</th><th class="num">当前值</th><th class="num">环比</th><th class="num">样本量</th><th>状态</th></tr></thead><tbody>',
-      );
-      for (const card of [...cards].sort((a, b) => a.order - b.order)) {
-        const { metric } = card;
+      // 按展示分组拆两张表，与看板/报告预览/Markdown 导出同口径
+      const GROUP_ORDER: MetricGroup[] = ["technical", "business"];
+      for (const group of GROUP_ORDER) {
+        const groupCards = [...cards]
+          .filter((card) => card.group === group)
+          .sort((a, b) => a.order - b.order);
+        if (groupCards.length === 0) continue;
+        const meta = GROUP_META[group];
+
         lines.push(
-          `<tr><td>${escapeHtml(card.title)}</td>${num(metric.displayValue)}${num(
-            metric.comparison
-              ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）`
-              : null,
-          )}${num(metric.sampleSize)}<td>${HEALTH_LABELS[metric.status]}</td></tr>`,
+          `<h3>${escapeHtml(meta.label)} · 展示权重 ${escapeHtml(meta.displayWeightLabel)}</h3>`,
         );
+        lines.push('<table class="data avoid-break">');
+        lines.push(
+          '<thead><tr><th>指标</th><th class="num">当前值</th><th class="num">环比</th><th class="num">样本量</th><th>状态</th></tr></thead><tbody>',
+        );
+        for (const card of groupCards) {
+          const { metric } = card;
+          lines.push(
+            `<tr><td>${escapeHtml(card.title)}</td>${num(metric.displayValue)}${num(
+              metric.comparison
+                ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）`
+                : null,
+            )}${num(metric.sampleSize)}<td>${HEALTH_LABELS[metric.status]}</td></tr>`,
+          );
+        }
+        lines.push("</tbody></table>");
       }
-      lines.push("</tbody></table>");
 
       lines.push("<h3>全部指标明细</h3>");
       lines.push('<table class="data">');

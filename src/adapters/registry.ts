@@ -275,6 +275,7 @@ function collectCoveredKinds(
     "price_verify",
     "order_request",
     "failure_event",
+    "cache_stat",
   ];
 
   const covered = new Set<NormalizedRecordKind>();

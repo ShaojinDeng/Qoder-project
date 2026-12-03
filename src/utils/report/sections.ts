@@ -1,6 +1,7 @@
 import type {
   AdaptedDataset,
   MetricDefinition,
+  MetricGroup,
   MetricId,
   MetricValue,
   ReportMeta,
@@ -9,12 +10,12 @@ import type {
   ReportVerdict,
   SupplierMetricSnapshot,
 } from "@/types";
-import { getMetricDefinition } from "@/adapters";
+import { getMetricDefinition, METRIC_GROUPS } from "@/adapters";
 import { formatCount } from "@/utils/format";
 import { windowLabel } from "@/utils/time";
 import { findFunnelBottleneck } from "@/utils/aggregate";
 import { toRadarData } from "@/utils/scoring";
-import { listNoDataMetrics } from "@/utils/snapshot";
+import { KPI_METRIC_ORDER, listNoDataMetrics } from "@/utils/snapshot";
 import {
   buildHighlights,
   buildLimitations,
@@ -184,17 +185,35 @@ function buildHealthScoreSection(
   );
 }
 
+/** 展示分组排序权重：技术指标在前，与看板分组叙事一致 */
+const GROUP_RANK: Record<MetricGroup, number> = { technical: 0, business: 1 };
+
+/** 指标报告排序键：分组 → KPI 卡顺序（非 KPI 指标排尾）→ 指标 ID */
+function metricReportRank(id: MetricId): [number, number, string] {
+  const kpiIndex = KPI_METRIC_ORDER.indexOf(id);
+  return [
+    GROUP_RANK[METRIC_GROUPS[id]],
+    kpiIndex === -1 ? Number.MAX_SAFE_INTEGER : kpiIndex,
+    id,
+  ];
+}
+
 function buildKpiSection(input: BuildSectionsInput): ReportSectionUnion {
   const { snapshot, meta } = input;
 
+  // 技术组在前、KPI 顺序优先；不再按域字母排序，避免报告分组与看板不一致
   const metricTable = (Object.keys(snapshot.metrics) as MetricId[])
     .map((id) => snapshot.metrics[id])
     .filter((m) => m.status !== "no_data")
-    .sort((a, b) =>
-      a.definition.domain === b.definition.domain
-        ? a.id.localeCompare(b.id)
-        : a.definition.domain.localeCompare(b.definition.domain),
-    );
+    .sort((a, b) => {
+      const rankA = metricReportRank(a.id);
+      const rankB = metricReportRank(b.id);
+      return (
+        rankA[0] - rankB[0] ||
+        rankA[1] - rankB[1] ||
+        rankA[2].localeCompare(rankB[2])
+      );
+    });
 
   return section(
     "kpi_overview",

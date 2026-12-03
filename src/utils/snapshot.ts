@@ -10,7 +10,7 @@ import type {
   SupplierQuery,
   TrendSeriesModel,
 } from "@/types";
-import { ALL_METRIC_IDS } from "@/adapters";
+import { ALL_METRIC_IDS, METRIC_GROUPS } from "@/adapters";
 import {
   computeAllMetrics,
   computeErrorDistribution,
@@ -32,14 +32,27 @@ import { previousWindow } from "./time";
  * 全流程确定性——同一份 records + 同一个 window 永远得到同一个快照。
  */
 
-/** 看板顶部 KPI 卡片顺序（可在此调整，不要在组件里重排） */
+/**
+ * 看板顶部 KPI 卡片顺序（可在此调整，不要在组件里重排）。
+ *
+ * 按展示分组连续排列（技术指标 → 业务表现），看板与报告的
+ * 「核心指标」章节都直接沿用这个顺序，分组归属由 METRIC_GROUPS 盖章。
+ */
 export const KPI_METRIC_ORDER: MetricId[] = [
+  // 技术指标（展示权重 80%）
   "search_request_count",
   "search_accuracy_rate",
+  "search_fail_rate",
+  "price_verify_match_rate",
+  "cache_hit_rate",
+  "p95_response_ms",
+  // 业务表现（展示权重 20%，订单源未接线，no_data 占位）
+  "ttv_total_amount",
+  "order_count",
+  "los_avg_nights",
+  "leadtime_avg_days",
   "order_success_rate",
   "end_to_end_conversion_rate",
-  "price_verify_match_rate",
-  "p95_response_ms",
 ];
 
 /** 趋势图默认展示的指标 */
@@ -149,6 +162,8 @@ export function buildKpiCards(
       caption: metric.definition.formula,
       sparkline: series.points,
       order: index,
+      // 展示分组在快照层盖章，渲染层只筛选不归类
+      group: METRIC_GROUPS[id],
     };
   });
 }

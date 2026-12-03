@@ -29,6 +29,8 @@ export {
   DERIVED_DEFINITIONS,
   DOMAIN_LABELS,
   DOMAIN_WEIGHTS,
+  GROUP_META,
+  METRIC_GROUPS,
   ALL_METRIC_IDS,
   getMetricDefinition,
   getDerivedDefinition,

@@ -1,4 +1,5 @@
-import type { ReportSectionUnion } from "@/types";
+import type { MetricGroup, ReportSectionUnion } from "@/types";
+import { GROUP_META } from "@/adapters";
 import {
   ACTION_PARTY_LABELS,
   FAILURE_STAGE_LABELS,
@@ -53,7 +54,10 @@ export interface ReportSectionShellProps {
   onActionEdit?: (actionId: string, text: string) => void;
 }
 
-/** 章节外壳：标题 + 演示标记 + 正文 + 备注 */
+/** KPI 展示分组的固定渲染顺序，与看板一致（技术指标在前） */
+const KPI_GROUP_ORDER: MetricGroup[] = ["technical", "business"];
+
+/** 报告章节外壳：标题 + 演示标记 + 正文 + 备注 */
 export function ReportSectionShell({
   section,
   external,
@@ -228,53 +232,72 @@ export function ReportSectionBody({
       return (
         <div className="space-y-3">
           {cards.length > 0 ? (
-            <div>
-              <BlockTitle>核心指标</BlockTitle>
-              <table className={REPORT_TABLE_CLASS}>
-                <thead>
-                  <tr>
-                    <th className={REPORT_TH_CLASS}>指标</th>
-                    <th className={`${REPORT_TH_CLASS} text-right`}>当前值</th>
-                    <th className={`${REPORT_TH_CLASS} text-right`}>环比</th>
-                    <th className={`${REPORT_TH_CLASS} text-right`}>样本量</th>
-                    <th className={REPORT_TH_CLASS}>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cards.map((card) => {
-                    const { metric } = card;
-                    const sample = formatSampleSize(
-                      metric.sampleSize,
-                      metric.definition.thresholds?.minSample,
-                    );
+            <div className="space-y-3">
+              {/* 按展示分组拆两张表，分组文案取自 GROUP_META，不在组件里重算 */}
+              {KPI_GROUP_ORDER.map((group) => {
+                const groupCards = cards.filter((card) => card.group === group);
+                if (groupCards.length === 0) return null;
+                const meta = GROUP_META[group];
 
-                    return (
-                      <tr key={metric.id}>
-                        <td className={REPORT_TD_CLASS}>
-                          {card.title}
-                          <code className="ml-1.5 font-mono text-[10px] text-text-subtle">
-                            {metric.definition.code}
-                          </code>
-                        </td>
-                        <td className={`${REPORT_TD_NUM} font-semibold`}>
-                          {metric.displayValue}
-                        </td>
-                        <td className={REPORT_TD_NUM}>
-                          {metric.comparison
-                            ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）`
-                            : NO_DATA_TEXT}
-                        </td>
-                        <td className={REPORT_TD_NUM}>{sample.text}</td>
-                        <td
-                          className={`${REPORT_TD_CLASS} ${HEALTH_TEXT_CLASSES[metric.status]}`}
-                        >
-                          {HEALTH_LABELS[metric.status]}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                return (
+                  <div key={group}>
+                    <BlockTitle>
+                      {meta.label} · 展示权重 {meta.displayWeightLabel}
+                    </BlockTitle>
+                    <table className={REPORT_TABLE_CLASS}>
+                      <thead>
+                        <tr>
+                          <th className={REPORT_TH_CLASS}>指标</th>
+                          <th className={`${REPORT_TH_CLASS} text-right`}>
+                            当前值
+                          </th>
+                          <th className={`${REPORT_TH_CLASS} text-right`}>
+                            环比
+                          </th>
+                          <th className={`${REPORT_TH_CLASS} text-right`}>
+                            样本量
+                          </th>
+                          <th className={REPORT_TH_CLASS}>状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {groupCards.map((card) => {
+                          const { metric } = card;
+                          const sample = formatSampleSize(
+                            metric.sampleSize,
+                            metric.definition.thresholds?.minSample,
+                          );
+
+                          return (
+                            <tr key={metric.id}>
+                              <td className={REPORT_TD_CLASS}>
+                                {card.title}
+                                <code className="ml-1.5 font-mono text-[10px] text-text-subtle">
+                                  {metric.definition.code}
+                                </code>
+                              </td>
+                              <td className={`${REPORT_TD_NUM} font-semibold`}>
+                                {metric.displayValue}
+                              </td>
+                              <td className={REPORT_TD_NUM}>
+                                {metric.comparison
+                                  ? `${formatDelta(metric)}（${formatDeltaRate(metric.comparison.deltaRate)}）`
+                                  : NO_DATA_TEXT}
+                              </td>
+                              <td className={REPORT_TD_NUM}>{sample.text}</td>
+                              <td
+                                className={`${REPORT_TD_CLASS} ${HEALTH_TEXT_CLASSES[metric.status]}`}
+                              >
+                                {HEALTH_LABELS[metric.status]}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <EmptyNote text="当前未勾选任何核心指标，本节不输出数值。" />

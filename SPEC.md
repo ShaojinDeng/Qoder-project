@@ -254,19 +254,37 @@ AI 可以参与的位置：仅"措辞润色"与"改进建议的自然语言表�
 
 ## 4. 指标目录
 
-共 11 个单指标，分 5 个域。域权重用于健康度加权打分（`DOMAIN_META`）：
+共 17 个单指标，分 5 个域。域权重用于健康度加权打分（`DOMAIN_META`）：
 
 | 域 | 中文名 | 权重 | 指标 |
 | --- | --- | --- | --- |
-| `quality` | 报价质量 | 0.30 | 查价准确率 `search_accuracy_rate`、报价不准事件数 `inaccuracy_event_count` |
-| `conversion` | 链路转化 | 0.30 | 查价量 `search_request_count`\*、有效有房率 `valid_availability_rate`、验价一致率 `price_verify_match_rate`、下单请求率 `order_request_rate`\*、下单成功率 `order_success_rate`、端到端转化率 `end_to_end_conversion_rate` |
-| `performance` | 响应性能 | 0.20 | P95 响应耗时 `p95_response_ms` |
+| `quality` | 报价质量 | 0.30 | 查价准确率 `search_accuracy_rate`、查价失败率 `search_fail_rate`\*、报价不准事件数 `inaccuracy_event_count`\* |
+| `conversion` | 链路转化 | 0.30 | 查价量 `search_request_count`\*、有效有房率 `valid_availability_rate`、验价一致率 `price_verify_match_rate`、下单请求率 `order_request_rate`\*、下单成功率 `order_success_rate`、端到端转化率 `end_to_end_conversion_rate`、TTV 总成交额 `ttv_total_amount`\*†、订单数 `order_count`\*†、LOS 平均入住天数 `los_avg_nights`\*†、Lead Time 平均预订提前期 `leadtime_avg_days`\*† |
+| `performance` | 响应性能 | 0.20 | P95 响应耗时 `p95_response_ms`、缓存命中率 `cache_hit_rate`\*† |
 | `service` | 失败归属 | 0.10 | 供应商侧失败占比 `supplier_side_fail_share`\* |
 | `risk` | 待排查风险 | 0.10 | 待排查占比 `pending_investigation_share`\* |
 
 \* 标记的是 `scored: false` 的**诊断型指标**：它们描述"规模"或"归属结构"，
 不是"好坏"，因此不参与健康度打分，也不进入 `topIssues`（由 `isScoredMetric` 统一过滤）。
 若把它们计入打分，查价量大的供应商会被系统性低估。
+
+† 标记的是**数据源未接线的占位指标**（2026.12.1 起）：依赖 `order_request` /
+`cache_stat` 明细，当前无任何已接通源产出这些 kind，按覆盖度机制自然降级为
+`no_data`（展示 `—`），禁止用 0 或估算兜底。
+
+### 4.0 展示分组（技术指标 80% / 业务表现 20%）
+
+看板与报告的指标展示按 `METRIC_GROUPS` 分两组组织（`GROUP_META`）：
+
+- **技术指标**（展示权重 80%）：描述供应商接口本身好坏——准确率、失败率、
+  缓存命中率、耗时、不准事件与归属结构；
+- **业务表现**（展示权重 20%）：描述合作体量与客单结构——TTV、订单数、
+  LOS、Lead Time、下单转化类指标。
+
+约束：`displayWeight` 只是展示叙事，**不得被 `utils/scoring` 引用**；
+综合健康度仍按上表五维权重计算。分组归属在快照层盖章
+（`KpiCardModel.group`），渲染层只筛选不归类。两处口径并存时，
+页面需保留"综合健康度仍按五维权重计算"的提示，避免误读。
 
 派生模型（非单指标，但同样必须带口径）：`funnel`（全链路转化漏斗）、
 `healthScore`（综合健康度）、`errorDistribution`（失败与不准原因分布）。

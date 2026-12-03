@@ -17,10 +17,16 @@ import {
   fetchDemoSupplierProfile,
   isScoredMetric,
   listDemoSuppliers,
+  METRIC_GROUPS,
 } from "@/adapters";
 import { METRIC_SCHEMA_VERSION } from "@/constants/app";
 import { loadSupplierSnapshot } from "@/hooks/useSupplierMetrics";
-import { buildSnapshot, listNoDataMetrics } from "@/utils/snapshot";
+import {
+  buildKpiCards,
+  buildSnapshot,
+  KPI_METRIC_ORDER,
+  listNoDataMetrics,
+} from "@/utils/snapshot";
 import {
   P95_QUANTILE,
   RECORD_KIND_ORDER,
@@ -665,6 +671,95 @@ describe("权重感知与 null 而非 0 的断言", () => {
 
     expect(sumEventWeights(records)).toBe(150);
     expect(records.length).toBe(2);
+  });
+});
+
+describe("展示分组（技术 80 / 业务 20）与查价失败率互补口径", () => {
+  const WINDOW = createWindowFromPreset("last_7d", "2026-11-30");
+  const ORIGIN: DataOrigin = { provenance: "real", source: "test" };
+
+  function makeRecord(
+    kind: NormalizedRecord["kind"],
+    weight: number,
+    dimensions: Record<string, string> = {},
+  ): NormalizedRecord {
+    return {
+      kind,
+      supplierCode: "TEST-001",
+      occurredOn: "2026-11-25",
+      fields: {},
+      dimensions,
+      origin: ORIGIN,
+      weight,
+    };
+  }
+
+  const records: NormalizedRecord[] = [
+    makeRecord("search_request", 100, { accurate: "Y" }),
+    makeRecord("search_request", 50, { accurate: "N" }),
+  ];
+
+  const metrics = computeAllMetrics(
+    ALL_METRIC_IDS as MetricId[],
+    records,
+    WINDOW,
+    ORIGIN,
+  );
+
+  it("search_fail_rate 与 search_accuracy_rate 同源互补，之和恒为 100%", () => {
+    expect(metrics.search_fail_rate.value).not.toBeNull();
+    expect(metrics.search_fail_rate.value).toBeCloseTo(33.33, 1);
+    expect(
+      (metrics.search_accuracy_rate.value ?? 0) +
+        (metrics.search_fail_rate.value ?? 0),
+    ).toBeCloseTo(100, 1);
+  });
+
+  it("新指标全部不计分，五维打分结论与改造前一致", () => {
+    for (const id of [
+      "search_fail_rate",
+      "cache_hit_rate",
+      "ttv_total_amount",
+      "order_count",
+      "los_avg_nights",
+      "leadtime_avg_days",
+    ] as MetricId[]) {
+      expect(isScoredMetric(id)).toBe(false);
+    }
+
+    const healthScore = computeHealthScore(metrics, WINDOW, ORIGIN);
+    // quality 维度仍只由准确率计分，覆盖率仍是 1/5 · 0.3
+    const quality = healthScore.dimensions.find((d) => d.domain === "quality");
+    expect(quality?.metricIds).toEqual(["search_accuracy_rate"]);
+    expect(healthScore.coverage.scoredDomains).toBe(1);
+    expect(healthScore.coverage.coveredWeight).toBeCloseTo(0.3, 2);
+  });
+
+  it("未接线占位指标一律 no_data，绝不用 0 兜底", () => {
+    for (const id of [
+      "cache_hit_rate",
+      "ttv_total_amount",
+      "order_count",
+      "los_avg_nights",
+      "leadtime_avg_days",
+    ] as MetricId[]) {
+      expect(metrics[id].value).toBeNull();
+      expect(metrics[id].status).toBe("no_data");
+      expect(metrics[id].displayValue).toBe("—");
+    }
+  });
+
+  it("每个指标都有展示分组归属（编译穷举之外的运行时双保险）", () => {
+    for (const id of ALL_METRIC_IDS) {
+      expect(["technical", "business"]).toContain(METRIC_GROUPS[id]);
+    }
+  });
+
+  it("KPI 卡按分组连续排列：前 6 技术、后 6 业务", () => {
+    const cards = buildKpiCards(metrics, records, WINDOW, ORIGIN);
+    expect(cards).toHaveLength(KPI_METRIC_ORDER.length);
+    expect(cards.slice(0, 6).every((c) => c.group === "technical")).toBe(true);
+    expect(cards.slice(6).every((c) => c.group === "business")).toBe(true);
   });
 });
 

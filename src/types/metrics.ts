@@ -16,6 +16,15 @@ import type { TimeWindow } from "./query";
 export type MetricDomain =
   "quality" | "conversion" | "performance" | "service" | "risk";
 
+/**
+ * 展示分组（仅页面与报告的分层组织，不参与打分）。
+ *
+ * 业务约定：技术指标（准确率 / 失败率 / 缓存命中率 / 耗时等）是复盘主体，
+ * 展示权重 80%；业务表现（TTV / 订单数 / LOS / Lead Time）是规模背景，
+ * 展示权重 20%。综合健康度仍按五维 `MetricDomain` 权重计算，两套口径并存。
+ */
+export type MetricGroup = "technical" | "business";
+
 /** 指标取值类型，决定格式化与图表编码方式 */
 export type MetricValueKind =
   | "ratio"
@@ -144,6 +153,7 @@ export interface MetricValue {
 export type MetricId =
   // quality 报价质量
   | "search_accuracy_rate"
+  | "search_fail_rate"
   | "inaccuracy_event_count"
   // conversion 全链路转化
   | "search_request_count"
@@ -152,8 +162,14 @@ export type MetricId =
   | "order_request_rate"
   | "order_success_rate"
   | "end_to_end_conversion_rate"
+  // conversion 业务表现（订单域，数据源未接线，no_data 占位）
+  | "ttv_total_amount"
+  | "order_count"
+  | "los_avg_nights"
+  | "leadtime_avg_days"
   // performance 性能
   | "p95_response_ms"
+  | "cache_hit_rate"
   // service 归属与协同
   | "supplier_side_fail_share"
   // risk 待排查风险
@@ -176,6 +192,8 @@ export interface KpiCardModel {
   sparkline: TrendPoint[];
   /** 展示顺序 */
   order: number;
+  /** 展示分组（技术 / 业务），由快照层按 METRIC_GROUPS 盖章，组件不得自行归类 */
+  group: MetricGroup;
 }
 
 /** 趋势图数据点 */

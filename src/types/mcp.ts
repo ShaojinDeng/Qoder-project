@@ -128,7 +128,13 @@ export type NormalizedRecordKind =
   /** 一次下单请求（含成功与否） */
   | "order_request"
   /** 失败或报价不准事件（带阶段、错误分类与归属方） */
-  | "failure_event";
+  | "failure_event"
+  /**
+   * 查价缓存命中统计（缓存命中率的分母/分子）。
+   * 当前无任何已接通源产出该 kind（dws_hotel_monitor_search_csh_r_i
+   * 实测窗口内无数据），靠覆盖度机制自然降级为 no_data。
+   */
+  | "cache_stat";
 
 /**
  * 归一化度量字段。

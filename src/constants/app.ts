@@ -23,7 +23,13 @@ export const APP_VERSION = "0.1.0";
  * `inaccuracy_event_count` 改为不计分（绝对量级不可跨供应商比较）；
  * 综合健康度新增维度覆盖率标注，避免部分接入时总分被误读。
  */
-export const METRIC_SCHEMA_VERSION = "2026.11.4";
+/**
+ * 2026.12.1：新增展示分组口径（技术指标 80% / 业务表现 20%，仅分层组织看板与报告，
+ * 五维打分权重不变）；新增 `search_fail_rate`（与准确率互补、同源真实数据）与
+ * `cache_hit_rate` / `ttv_total_amount` / `order_count` / `los_avg_nights` /
+ * `leadtime_avg_days`（数据源未接线，no_data 占位）。全部新指标 scored: false。
+ */
+export const METRIC_SCHEMA_VERSION = "2026.12.1";
 
 /** 报告模板版本 */
 export const REPORT_TEMPLATE_VERSION = "1.0.0";

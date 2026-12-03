@@ -1,4 +1,9 @@
-import type { MetricDefinition, MetricDomain, MetricId } from "@/types";
+import type {
+  MetricDefinition,
+  MetricDomain,
+  MetricGroup,
+  MetricId,
+} from "@/types";
 import { METRIC_SCHEMA_VERSION } from "@/constants/app";
 
 /**
@@ -33,6 +38,12 @@ const SS_RATE_ACCURACY = "mcp:ss_tool/GetErrorSession";
  * 是 `search_request_count` / `search_accuracy_rate` 的权威源。
  */
 const SQL_RATE_ACCURACY = "mcp:sql_query/template_rate_accuracy";
+
+/**
+ * 未接线源占位：查价缓存命中监控表。
+ * 2026-11 实测该表在探查窗口内无数据，接线前指标保持 no_data 呈现。
+ */
+const SQL_CACHE_MONITOR = "mcp:sql_query/dws_hotel_monitor_search_csh_r_i";
 
 /**
  * ss_tool 源的通用口径限制说明。
@@ -96,6 +107,64 @@ export const DOMAIN_WEIGHTS: Record<MetricDomain, number> = Object.fromEntries(
   ]),
 ) as Record<MetricDomain, number>;
 
+/**
+ * 展示分组元信息（仅看板 / 报告的分层组织用）。
+ *
+ * `displayWeight` 是展示文案里的 80/20 叙事权重，
+ * **不得被 utils/scoring 引用**：综合健康度仍按 DOMAIN_WEIGHTS 五维计算。
+ */
+export const GROUP_META: Record<
+  MetricGroup,
+  {
+    label: string;
+    displayWeight: number;
+    /** 展示权重文案，渲染层直接引用，避免组件内做乘法换算 */
+    displayWeightLabel: string;
+    hint: string;
+  }
+> = {
+  technical: {
+    label: "技术指标",
+    displayWeight: 0.8,
+    displayWeightLabel: "80%",
+    hint: "展示权重 80% · 准确率 / 失败率 / 缓存命中 / 耗时",
+  },
+  business: {
+    label: "业务表现",
+    displayWeight: 0.2,
+    displayWeightLabel: "20%",
+    hint: "展示权重 20% · TTV / 订单数 / LOS / Lead Time",
+  },
+};
+
+/**
+ * 指标 → 展示分组。编译期穷举：新增 MetricId 漏分组会直接报错。
+ *
+ * 归类逻辑：凡是描述"供应商接口本身好坏"的（准确 / 失败 / 缓存 / 耗时 / 归属）
+ * 进技术组；描述"这门生意做得多大"的（成交额 / 单量 / 客单结构 / 转化）进业务组。
+ */
+export const METRIC_GROUPS: Record<MetricId, MetricGroup> = {
+  // 技术指标
+  search_request_count: "technical",
+  search_accuracy_rate: "technical",
+  search_fail_rate: "technical",
+  inaccuracy_event_count: "technical",
+  valid_availability_rate: "technical",
+  price_verify_match_rate: "technical",
+  cache_hit_rate: "technical",
+  p95_response_ms: "technical",
+  supplier_side_fail_share: "technical",
+  pending_investigation_share: "technical",
+  // 业务表现
+  ttv_total_amount: "business",
+  order_count: "business",
+  los_avg_nights: "business",
+  leadtime_avg_days: "business",
+  order_request_rate: "business",
+  order_success_rate: "business",
+  end_to_end_conversion_rate: "business",
+};
+
 export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
   search_accuracy_rate: {
     name: "报价准确率",
@@ -123,6 +192,30 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
       "价格波动型不一致（供应商临时调价）与真报价错误在源系统中共用标记，报告需注明",
     ],
     thresholds: { healthy: 98, watch: 95, risk: 90, minSample: 20 },
+  },
+  search_fail_rate: {
+    name: "查价失败率",
+    code: "search_fail_rate",
+    domain: "quality",
+    kind: "percent",
+    direction: "lower_is_better",
+    unit: "%",
+    formula: "被判定不准的验价回源请求数 / 验价回源请求总数 × 100%",
+    numerator:
+      "回源后报价或可售状态被判定为不准的请求数（源侧非 accurate 标记）",
+    denominator: "统计窗口内全部验价回源请求数（与报价准确率同源同分母）",
+    scope:
+      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；与报价准确率互补，两者之和恒为 100%（含舍入差）",
+    exclusions: ["1001/1002 等视为准确的判定归入准确侧，不计入本指标分子"],
+    source: SQL_RATE_ACCURACY,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      SQL_RATE_ACCURACY_CAVEAT,
+      "本指标是报价准确率的互补展示位，同一份计数算出，不重复扣分，不参与综合健康度打分",
+    ],
+    thresholds: { healthy: 2, watch: 5, risk: 10, minSample: 20 },
+    // 与 search_accuracy_rate 完全互补，计分入会重复惩罚同一个缺口
+    scored: false,
   },
   inaccuracy_event_count: {
     name: "报价不准事件数",
@@ -254,6 +347,88 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     thresholds: { healthy: 5, watch: 2.5, risk: 1, minSample: 20 },
   },
 
+  // ---------- 业务表现（订单域，数据源未接线，no_data 占位） ----------
+  ttv_total_amount: {
+    name: "TTV 总成交额",
+    code: "ttv_total_amount",
+    domain: "conversion",
+    kind: "currency_cny",
+    direction: "higher_is_better",
+    unit: "元",
+    formula:
+      "双确认订单金额之和：渠道订单状态与供应商订单状态均为「确认」的订单成交额累计",
+    numerator: "双确认口径下的订单成交金额（含税口径以分销协议为准）",
+    denominator: "无（量级型指标，非比率）",
+    scope:
+      "按订单确认日期归属；TTV 是一组指标，任意数值由「统计周期 × 币种 × 口径版本」三要素共同确定，本工具默认双确认口径",
+    exclusions: [
+      "任一方未确认或后续取消/no-show 的订单",
+      "非 CNY 币种订单（未折算，暂不纳入）",
+    ],
+    source: QWEN_HOTEL_ORDER,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      "数据源未接线：qwen 订单 MCP 仍为对接位，接线前本指标以无数据（—）呈现，不用 0 或估算兜底",
+      "币种暂定 CNY，多币种未折算，跨供应商对比时需确认订单币种结构",
+      "规模型业务指标：反映合作体量而非供应商接口质量，不参与综合健康度打分",
+    ],
+    scored: false,
+  },
+  order_count: {
+    name: "订单数",
+    code: "order_count",
+    domain: "conversion",
+    kind: "count",
+    direction: "higher_is_better",
+    unit: "单",
+    formula: "COUNT(渠道侧与供应商侧均确认为「确认」的订单)",
+    scope: "按订单确认日期归属；双确认口径与 TTV 一致",
+    exclusions: ["任一方未确认或已取消订单", "测试单/人工拨测单"],
+    source: QWEN_HOTEL_ORDER,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      "数据源未接线：qwen 订单 MCP 仍为对接位，接线前以无数据（—）呈现",
+      "量级指标：受流量分配与前端转化影响，不代表供应商接口质量，不参与综合健康度打分",
+    ],
+    scored: false,
+  },
+  los_avg_nights: {
+    name: "LOS 平均入住天数",
+    code: "los_avg_nights",
+    domain: "conversion",
+    kind: "duration_days",
+    direction: "higher_is_better",
+    unit: "天",
+    formula: "Σ(离店日期 − 入住日期) / 双确认订单数",
+    scope: "按订单确认日期归属；口径为夜数（离店 − 入住），仅统计双确认订单",
+    exclusions: ["钟点房/日租等非夜数口径产品", "未确认或已取消订单"],
+    source: QWEN_HOTEL_ORDER,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      "数据源未接线：qwen 订单 MCP 仍为对接位，接线前以无数据（—）呈现",
+      "反映客单结构而非供应商质量，不参与综合健康度打分",
+    ],
+    scored: false,
+  },
+  leadtime_avg_days: {
+    name: "Lead Time 平均预订提前期",
+    code: "leadtime_avg_days",
+    domain: "conversion",
+    kind: "duration_days",
+    direction: "higher_is_better",
+    unit: "天",
+    formula: "Σ(入住日期 − 预订日期) / 双确认订单数",
+    scope: "按订单确认日期归属；预订日期取渠道侧下单时间（Asia/Shanghai）",
+    exclusions: ["未确认或已取消订单", "长住/包房等非分销常规单"],
+    source: QWEN_HOTEL_ORDER,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      "数据源未接线：qwen 订单 MCP 仍为对接位，接线前以无数据（—）呈现",
+      "预订提前期受客源结构与渠道特性影响，非供应商可控项，不参与综合健康度打分",
+    ],
+    scored: false,
+  },
+
   p95_response_ms: {
     name: "P95 响应耗时",
     code: "p95_response_ms",
@@ -271,6 +446,29 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     version: METRIC_SCHEMA_VERSION,
     caveats: ["采用最近秩法而非插值法，样本量较小时分位数会有跳变"],
     thresholds: { healthy: 800, watch: 1500, risk: 3000, minSample: 10 },
+  },
+  cache_hit_rate: {
+    name: "缓存命中率",
+    code: "cache_hit_rate",
+    domain: "performance",
+    kind: "percent",
+    direction: "higher_is_better",
+    unit: "%",
+    formula: "命中本地缓存未回源的查价数 / 查价请求总数 × 100%",
+    numerator: "查价请求中由未过期缓存直接返回、未真正回源供应商的次数",
+    denominator: "统计窗口内该供应商全部查价请求数（含回源与缓存命中）",
+    scope:
+      "按查价请求发起日期归属；与验价回源准确率互补（本指标分母含未回源部分）",
+    exclusions: ["参数非法被前置校验拦截的请求"],
+    source: SQL_CACHE_MONITOR,
+    version: METRIC_SCHEMA_VERSION,
+    caveats: [
+      "数据源未接线：dws_hotel_monitor_search_csh_r_i 实测探查窗口内无数据，接线前本指标以无数据（—）呈现，不用 0 或估算兜底",
+      "阈值为暂定口径，接线后需按真实分布与业务确认后再调整",
+      "命中率高矮同时受我方缓存策略与供应商价格稳定性影响，不单独作为供应商好坏结论，不参与综合健康度打分",
+    ],
+    thresholds: { healthy: 60, watch: 40, risk: 25, minSample: 20 },
+    scored: false,
   },
 
   supplier_side_fail_share: {
