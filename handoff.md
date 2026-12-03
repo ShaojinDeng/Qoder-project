@@ -34,6 +34,10 @@
 -> `69ee3dc` 供应商准确率口径修正：重命名 + 业务定义 + 不二次加工，口径版本 `2026.12.2`
 -> `262d074` 回填上述里程碑哈希（文档）。
 
+**远程仓库**：`origin = https://github.com/ShaojinDeng/Qoder-project.git`（分支 `main`，已建立跟踪）。
+首次推送采用非破坏性合并（`--allow-unrelated-histories -X ours`，`46778e8`）：远程原本已有同一产品的
+**早期纯 JS 原型** `供应商体检报告/web/*`，已一并保留，与本地 React/TS 新版**暂并存**（旧原型待确认后清理，见第 6 节）。`.env.local` 仍被忽略、未推；`.qoder/` 未跟踪。
+
 ### 2.1 已接通数据源
 
 **`ss_error_session`（`ss_tool.GetErrorSession`）**：验价不准事件明细，`failure_event` kind。
@@ -212,6 +216,8 @@
    从占位转真数：TTV / 订单数 / LOS / Lead Time 共用 `order_request` 明细），
    其次是缓存监控表（`cache_stat`）与 P95 耗时的真实供应商侧口径。
 3. 更新 `SPEC.md` 第 9.2 节进度记录（目前只写到 ss_tool 接线，未记 sql_query 与覆盖率打分）。
+4. 清理远程旧 JS 原型：确认 `供应商体检报告/web/`（早期 vanilla-JS 版）不再需要后，单独提交删除
+   并推送（需用户确认；强推重写历史不在默认方案内）。
 
 ## 7. `ss_tool` 只读能力盘点
 
