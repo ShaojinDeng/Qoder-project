@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>酒店供应商技术体检台 · 资源运营复盘工具</title>
+<meta name="description" content="面向酒店分销资源运营的技术指标体检工具：查验价准确率、订单失败率、缓存命中率、资源有价率等指标的健康分、链路漏斗、趋势异常与整改建议，支持导出 PDF 复盘报告。" />
+<link rel="stylesheet" href="./styles.css" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M8 20l4-6 4 4 4-8 4 10' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <header class="topbar no-print" id="topbar"></header>
+  <div class="shell">
+    <nav class="nav no-print" id="nav" aria-label="视图导航"></nav>
+    <main id="view" aria-live="polite"></main>
+  </div>
+  <div class="report-root" id="report-root" aria-label="PDF 报告预览"></div>
+  <div class="drawer no-print" id="drawer"><div class="drawer-panel" id="drawer-panel"></div></div>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
