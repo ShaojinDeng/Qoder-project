@@ -55,7 +55,7 @@ function buildDescriptor(
   };
 }
 
-/** 查价域：报价准确率 / 有效有房率 / 请求量 / 响应耗时 */
+/** 查价域：供应商准确率 / 有效有房率 / 请求量 / 响应耗时 */
 export const QWEN_HOTEL_SEARCH_DESCRIPTOR = buildDescriptor(
   "qwen_hotel_search",
   "hotel_search.query",

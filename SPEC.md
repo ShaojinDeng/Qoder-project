@@ -258,7 +258,7 @@ AI 可以参与的位置：仅"措辞润色"与"改进建议的自然语言表�
 
 | 域 | 中文名 | 权重 | 指标 |
 | --- | --- | --- | --- |
-| `quality` | 报价质量 | 0.30 | 查价准确率 `search_accuracy_rate`、查价失败率 `search_fail_rate`\*、报价不准事件数 `inaccuracy_event_count`\* |
+| `quality` | 报价质量 | 0.30 | 供应商准确率 `search_accuracy_rate`、查价失败率 `search_fail_rate`\*、报价不准事件数 `inaccuracy_event_count`\* |
 | `conversion` | 链路转化 | 0.30 | 查价量 `search_request_count`\*、有效有房率 `valid_availability_rate`、验价一致率 `price_verify_match_rate`、下单请求率 `order_request_rate`\*、下单成功率 `order_success_rate`、端到端转化率 `end_to_end_conversion_rate`、TTV 总成交额 `ttv_total_amount`\*†、订单数 `order_count`\*†、LOS 平均入住天数 `los_avg_nights`\*†、Lead Time 平均预订提前期 `leadtime_avg_days`\*† |
 | `performance` | 响应性能 | 0.20 | P95 响应耗时 `p95_response_ms`、缓存命中率 `cache_hit_rate`\*† |
 | `service` | 失败归属 | 0.10 | 供应商侧失败占比 `supplier_side_fail_share`\* |

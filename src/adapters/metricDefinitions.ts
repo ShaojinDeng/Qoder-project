@@ -61,7 +61,8 @@ const SS_SOURCE_CAVEAT =
  * 1. 统计对象是**验价回源样本**（rateaccuracy 表），不是全部前端查价请求；
  * 2. 网关按 Markdown 表格返回，且在 200 行处**静默截断**，
  *    故趋势按 ≤7 天分片，并用「Σ分片 == 整窗口汇总」交叉校验，不一致即降级告警；
- * 3. 准确率% 由准确数 / 总请求数**重新计算**，不采信源侧直给的百分比列。
+ * 3. 供应商准确率直接采用源侧判定口径（准确数 / 总请求数），聚合层按分片做等价求和，
+ *    不重新判定准确性、不做二次加工。
  */
 const SQL_RATE_ACCURACY_CAVEAT =
   "统计对象为验价回源样本（rateaccuracy 明细表），不含未回源的本地缓存命中；源侧按小时聚合，网关在 200 行处静默截断，故趋势按 ≤7 天分片拉取并以整窗口汇总交叉校验，不一致时降级并告警";
@@ -167,19 +168,19 @@ export const METRIC_GROUPS: Record<MetricId, MetricGroup> = {
 
 export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
   search_accuracy_rate: {
-    name: "报价准确率",
+    name: "供应商准确率",
     code: "search_accuracy_rate",
     domain: "quality",
     kind: "percent",
     direction: "higher_is_better",
     unit: "%",
-    formula: "准确的验价回源请求数 / 验价回源请求总数 × 100%",
+    formula: "查价与验价一致的验价回源请求数 / 验价回源请求总数 × 100%",
     numerator:
-      "回源供应商后价格与可售状态被判定为准确的请求数（源侧 accurate 标记）",
+      "查价与验价结果一致（判定为准确，源侧 issue_id=0）的验价回源请求数",
     denominator:
       "统计窗口内全部验价回源请求数（rateaccuracy 明细表按 SupplierID 聚合）",
     scope:
-      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；同一次会话多次回源按次计数；以供应商 SupplierID 聚合",
+      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；同一次会话多次回源按次计数；以供应商 SupplierID 聚合；口径定义：查价与验价一致即为准确，不一致即为不准",
     exclusions: [
       "我方缓存未过期导致的本地命中（未真正回源供应商）",
       "参数非法被前置校验拦截的请求",
@@ -188,7 +189,7 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     version: METRIC_SCHEMA_VERSION,
     caveats: [
       SQL_RATE_ACCURACY_CAVEAT,
-      "准确率由「准确数 / 总请求数」现场重算，不采信源侧直给的百分比列，两者可能存在舍入差",
+      "供应商准确率直接采用 sql 源给出的判定口径（准确数 / 总请求数），聚合层仅按分片做等价求和，不重新判定、不做二次加工",
       "价格波动型不一致（供应商临时调价）与真报价错误在源系统中共用标记，报告需注明",
     ],
     thresholds: { healthy: 98, watch: 95, risk: 90, minSample: 20 },
@@ -200,18 +201,18 @@ export const METRIC_DEFINITIONS: Record<MetricId, MetricDefinition> = {
     kind: "percent",
     direction: "lower_is_better",
     unit: "%",
-    formula: "被判定不准的验价回源请求数 / 验价回源请求总数 × 100%",
+    formula: "查价与验价不一致的验价回源请求数 / 验价回源请求总数 × 100%",
     numerator:
-      "回源后报价或可售状态被判定为不准的请求数（源侧非 accurate 标记）",
-    denominator: "统计窗口内全部验价回源请求数（与报价准确率同源同分母）",
+      "查价与验价结果不一致（判定为不准，源侧非 accurate 标记）的请求数",
+    denominator: "统计窗口内全部验价回源请求数（与供应商准确率同源同分母）",
     scope:
-      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；与报价准确率互补，两者之和恒为 100%（含舍入差）",
+      "按回源请求发生日期归属（Asia/Shanghai 墙上时间）；与供应商准确率互补，两者之和恒为 100%（含舍入差）",
     exclusions: ["1001/1002 等视为准确的判定归入准确侧，不计入本指标分子"],
     source: SQL_RATE_ACCURACY,
     version: METRIC_SCHEMA_VERSION,
     caveats: [
       SQL_RATE_ACCURACY_CAVEAT,
-      "本指标是报价准确率的互补展示位，同一份计数算出，不重复扣分，不参与综合健康度打分",
+      "本指标是供应商准确率的互补展示位，同一份计数算出，不重复扣分，不参与综合健康度打分",
     ],
     thresholds: { healthy: 2, watch: 5, risk: 10, minSample: 20 },
     // 与 search_accuracy_rate 完全互补，计分入会重复惩罚同一个缺口

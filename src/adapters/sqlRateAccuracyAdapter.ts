@@ -45,7 +45,7 @@ import { buildStrataPlans, mapWithConcurrency } from "./ssErrorSessionAdapter";
  * 模板是网关维护的稳定契约。两条路径互为冗余，任一条失败都不至于让看板空掉。
  *
  * 为什么需要它（2026-11 实测）：ss_tool 的 GetErrorSession 只有"不准事件"分子，
- * 没有请求分母，导致报价准确率与查价量级无法计算。本源补上分母，
+ * 没有请求分母，导致供应商准确率与查价量级无法计算。本源补上分母，
  * 是 `search_request_count` / `search_accuracy_rate` 的权威源。
  *
  * 四个必须兜住的源特性：
@@ -411,7 +411,10 @@ export function buildShardRanges(
   for (let offset = 0; offset < span; offset += size) {
     const start = addDays(window.start, offset);
     const endCandidate = addDays(start, size - 1);
-    shards.push({ start, end: endCandidate > window.end ? window.end : endCandidate });
+    shards.push({
+      start,
+      end: endCandidate > window.end ? window.end : endCandidate,
+    });
   }
 
   return shards;
@@ -437,7 +440,11 @@ type BucketMap = Map<
 function accumulateBucket(
   buckets: BucketMap,
   date: ISODate,
-  counts: { total: number | null; accurate: number | null; problem: number | null },
+  counts: {
+    total: number | null;
+    accurate: number | null;
+    problem: number | null;
+  },
 ): void {
   const entry = buckets.get(date) ?? { total: 0, accurate: 0, problem: 0 };
   entry.total += counts.total ?? 0;
@@ -524,7 +531,7 @@ interface BareSqlContext {
   retries: number;
 }
 
-/** sql_query 准确率模板适配器（查价量级与报价准确率的权威分母源） */
+/** sql_query 准确率模板适配器（查价量级与供应商准确率的权威分母源） */
 export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
   readonly descriptor: McpToolDescriptor = SQL_RATE_ACCURACY_DESCRIPTOR;
 
@@ -708,7 +715,8 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
         );
 
         for (const result of results) {
-          if (result.receivedAt > lastReceivedAt) lastReceivedAt = result.receivedAt;
+          if (result.receivedAt > lastReceivedAt)
+            lastReceivedAt = result.receivedAt;
           for (const row of result.rows) {
             if (row.bucketAt === null) continue;
             accumulateBucket(buckets, datePartOf(row.bucketAt), row);
@@ -723,7 +731,8 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
         );
 
         results.forEach((result, index) => {
-          if (result.receivedAt > lastReceivedAt) lastReceivedAt = result.receivedAt;
+          if (result.receivedAt > lastReceivedAt)
+            lastReceivedAt = result.receivedAt;
           // 概览模板一次只回一行；多行时按计数求和，避免静默丢弃
           const merged: RowCounts = {
             bucketAt: null,
@@ -865,11 +874,7 @@ export class SqlRateAccuracyAdapter implements SupplierDataAdapter {
         start: ISODate;
         end: ISODate;
       }): Promise<{ table: DailyAggregateTable; receivedAt: string }> => {
-        const sql = buildDailyAggregateSql(
-          supplierId,
-          range.start,
-          range.end,
-        );
+        const sql = buildDailyAggregateSql(supplierId, range.start, range.end);
         if (sql === null) {
           throw new Error(
             `裸 SQL 参数校验失败（supplierId=${supplierId}, ${range.start}~${range.end}）`,

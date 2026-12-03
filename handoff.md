@@ -1,6 +1,6 @@
 # 交接文档 — 供应商指标看板与体检工具
 
-更新时间：2026-12-03 ｜ 分支 `main` ｜ 最新提交 `af620b7`
+更新时间：2026-12-03 ｜ 分支 `main` ｜ 最新提交 `189b99f`
 权威规范见 `SPEC.md`。本文只保留"接手需要立刻知道的事"，不复述代码与规范细节。
 
 ---
@@ -30,7 +30,8 @@
 提交里程碑：`0db0900` 基线 -> `4a42747` sql_query 源 + 覆盖率打分
 -> `53a307d` 测试与真实模式验证 -> `b0c6822` 裸 SQL 趋势 + 解析器加固
 -> `e41cb1d` 降级信号不再当故障报警 -> `af620b7` 交接文档重写
--> （当前未提交）展示分组重构：技术指标 80% / 业务表现 20%，口径版本 `2026.12.1`。
+-> `189b99f` 展示分组重构：技术指标 80% / 业务表现 20%，口径版本 `2026.12.1`
+-> （当前未提交）供应商准确率口径修正：重命名 + 业务定义 + 不二次加工，口径版本 `2026.12.2`。
 
 ### 2.1 已接通数据源
 
@@ -54,15 +55,15 @@
 
 ### 2.2 指标接通清单（真实模式）
 
-| 指标                          | 源                  | 说明                                                         |
-| ----------------------------- | ------------------- | ------------------------------------------------------------ |
-| `search_request_count`        | `sql_rate_accuracy` | 验价回源样本的请求分母，`scored: false`                      |
-| `search_accuracy_rate`        | `sql_rate_accuracy` | `issue_id = 0` 判定准确，计入 quality 打分                   |
-| `search_fail_rate`            | `sql_rate_accuracy` | 与准确率同源互补（和恒为 100%），`scored: false`，不重复扣分 |
-| 趋势日序列                    | `sql_rate_accuracy` | 查价量级 + 准确率两条日序列                                  |
-| `inaccuracy_event_count`      | `ss_error_session`  | `scored: false`                                              |
-| `supplier_side_fail_share`    | `ss_error_session`  | `scored: false`                                              |
-| `pending_investigation_share` | `ss_error_session`  | `scored: false`，当前结构性为 0%                             |
+| 指标                          | 源                  | 说明                                                                                                |
+| ----------------------------- | ------------------- | --------------------------------------------------------------------------------------------------- |
+| `search_request_count`        | `sql_rate_accuracy` | 验价回源样本的请求分母，`scored: false`                                                             |
+| `search_accuracy_rate`        | `sql_rate_accuracy` | 供应商准确率：查价与验价一致（`issue_id = 0`）即准确，计入 quality 打分；直接采用源侧口径不二次加工 |
+| `search_fail_rate`            | `sql_rate_accuracy` | 与准确率同源互补（和恒为 100%），`scored: false`，不重复扣分                                        |
+| 趋势日序列                    | `sql_rate_accuracy` | 查价量级 + 准确率两条日序列                                                                         |
+| `inaccuracy_event_count`      | `ss_error_session`  | `scored: false`                                                                                     |
+| `supplier_side_fail_share`    | `ss_error_session`  | `scored: false`                                                                                     |
+| `pending_investigation_share` | `ss_error_session`  | `scored: false`，当前结构性为 0%                                                                    |
 
 展示分组（2026.12.1 起，见 SPEC.md 第 4.0 节）：看板与报告的 KPI 按
 `METRIC_GROUPS` 分**技术指标（80%）/ 业务表现（20%）**两组呈现（四处同口径：
@@ -98,13 +99,16 @@
 4. 诊断型指标一律 `scored: false`（量级、归属占比、待排查占比），照常展示但不进维度得分与 topIssues。
 5. 真实模式 `mockFallback: false`，演示数据与真实数据不混合（否则 `mergeOrigins` 判为 `mixed`）。
    演示模式由 `VITE_DEMO_MODE=true` 显式开启，默认关闭。
-6. 密钥只放 `.env.local`（未跟踪），经 `vite.config.ts` 代理在 Node 侧注入 `Authorization`；
+6. `search_accuracy_rate` 对外称谓为**供应商准确率**（非"报价准确率"），业务定义：**查价与验价一致即准确、不一致即不准**。
+   源侧（sql_query rateaccuracy）给出的准确率即权威口径，聚合层只做分片等价求和（`Σ准确数 / Σ总请求数`，
+   因 `total_cnt ≡ accurate_cnt + problem_cnt` 故数值与源侧一致），**不重新判定、不二次加工**。
+7. 密钥只放 `.env.local`（未跟踪），经 `vite.config.ts` 代理在 Node 侧注入 `Authorization`；
    任何密钥不得加 `VITE_` 前缀（会进前端产物）。
-7. `METRIC_SCHEMA_VERSION = "2026.11.4"`（`src/constants/app.ts`）。
-8. SPEC.md 工程约定：每完成一个独立阶段且 lint/test/build 全绿后，主动 `git commit` 存里程碑。
-9. `adapter_unavailable`（源未接线）是**降级信号不是故障**：`DEGRADATION_ONLY_CODES` 统一过滤，
-   不进 `errors`、不进降级横幅、不参与空态判定；对比期失败只让环比值显示"—"，
-   不拉低当前期 `status`（`hasFailures` 只看当前期）。
+8. `METRIC_SCHEMA_VERSION` 随口径变更递增（当前 `2026.12.2`，历史见 `src/constants/app.ts` 版本注释）。
+9. SPEC.md 工程约定：每完成一个独立阶段且 lint/test/build 全绿后，主动 `git commit` 存里程碑。
+10. `adapter_unavailable`（源未接线）是**降级信号不是故障**：`DEGRADATION_ONLY_CODES` 统一过滤，
+    不进 `errors`、不进降级横幅、不参与空态判定；对比期失败只让环比值显示"—"，
+    不拉低当前期 `status`（`hasFailures` 只看当前期）。
 
 ## 4. 核心约束（违反即返工）
 

@@ -38,7 +38,8 @@ import { formatMetricValue } from "./format";
  *
  * 规范（SPEC.md）：
  * 1. 纯函数：输入 (records, window, definition) → 输出指标，无随机、无时间依赖；
- * 2. 比率一律由"计数"现场算出，不采信源系统给的百分比（除非只有比率可用）；
+ * 2. 比率默认由"计数"汇总算出；当源侧已权威给定判定口径时（如供应商准确率的
+ *    准确数 / 总请求数），直接采用源侧口径做等价求和，不重新判定、不二次加工；
  * 3. 无数据 → value: null + status: "no_data"，禁止用 0 兜底；
  * 4. 样本量低于 definition.thresholds.minSample 时降级为 no_data，
  *    避免小样本得出极端结论。
@@ -313,7 +314,7 @@ export const METRIC_EXTRACTORS: Record<MetricId, MetricExtractor> = {
     return dimensionRate(searches, "accurate", "Y");
   },
 
-  // 与报价准确率同源同分母的互补展示位：分子换成不准桶（accurate = N）
+  // 与供应商准确率同源同分母的互补展示位：分子换成不准桶（accurate = N）
   search_fail_rate: (records) => {
     const searches = byKind(records, "search_request");
     return dimensionRate(searches, "accurate", "N");
